@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#f5f7fb">
+  <title>Codex Link</title>
+  <link rel="icon" href="/codex-link.png" type="image/png">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <main id="gate" class="gate">
+    <form id="pair-form" class="pair-card">
+      <img class="mark" src="/codex-link.png" alt="">
+      <h1>Codex Link</h1>
+      <p>输入 Windows 启动窗口显示的 8 位配对码。</p>
+      <label for="pin">配对码</label>
+      <input id="pin" name="pin" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8" required>
+      <button type="submit" class="primary">连接电脑</button>
+      <p id="pair-error" class="error" role="alert"></p>
+    </form>
+  </main>
+
+  <main id="app" class="app" data-view="list" hidden>
+    <aside class="sidebar">
+      <header class="sidebar-head">
+        <div class="brand"><img class="mark" src="/codex-link.png" alt=""><span>Codex Link</span></div>
+        <button id="new" type="button" class="primary">＋ 新会话</button>
+      </header>
+      <div class="list-tools">
+        <div class="tabs" aria-label="会话列表">
+          <button id="recent" class="tab" type="button" aria-pressed="true">最近</button>
+          <button id="archived" class="tab" type="button" aria-pressed="false">归档</button>
+        </div>
+        <select id="recent-limit" class="recent-limit" aria-label="最近会话显示数量">
+          <option value="10">10 条</option>
+          <option value="20" selected>20 条</option>
+          <option value="50">50 条</option>
+          <option value="100">100 条</option>
+        </select>
+        <button id="refresh" class="quiet" type="button" aria-label="刷新列表" title="刷新列表">↻</button>
+      </div>
+      <nav id="threads" class="threads" aria-label="Codex 会话"></nav>
+      <p id="list-error" class="error sidebar-error" role="alert"></p>
+    </aside>
+
+    <section class="chat" aria-label="对话">
+      <div id="blank" class="blank">
+        <img class="mark" src="/codex-link.png" alt="">
+        <h2>选择一条会话</h2>
+        <p>打开历史会话，或新建一条对话。</p>
+      </div>
+      <div id="conversation" class="conversation" hidden>
+        <header class="chat-head">
+          <button id="back" class="quiet back" type="button" aria-label="返回会话列表">‹</button>
+          <img class="mark chat-mark" src="/codex-link.png" alt="">
+          <div class="chat-title">
+            <h2 id="title"></h2>
+            <p id="cwd"></p>
+          </div>
+          <button id="choose-model" class="secondary chat-model" type="button" aria-haspopup="dialog">模型</button>
+          <button id="actions" class="quiet" type="button" aria-label="会话管理" title="会话管理">···</button>
+        </header>
+        <div id="transcript" class="transcript" tabindex="0" aria-label="对话记录">
+          <button id="older" type="button" class="secondary older" hidden>加载更早消息</button>
+          <div id="messages" class="messages"></div>
+        </div>
+        <footer class="chat-foot">
+          <div class="compose-wrap">
+            <div id="run-row" class="run-row" hidden>
+              <p id="run-status" class="status" role="status" hidden></p>
+              <button id="stop" class="secondary" type="button" hidden>停止本轮</button>
+            </div>
+            <p id="chat-error" class="error" role="alert"></p>
+            <form id="composer" class="composer">
+              <input id="image-picker" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
+              <div id="attachment-preview" class="attachment-preview" hidden></div>
+              <div class="composer-row">
+                <button id="attach-image" class="secondary" type="button" aria-label="添加图片">＋</button>
+                <textarea id="message" aria-label="消息" placeholder="发送消息给 Codex" maxlength="16000" rows="2"></textarea>
+                <button id="send" class="primary" type="submit">发送</button>
+              </div>
+            </form>
+            <p id="archived-note" class="status" hidden>恢复这条会话后可继续对话。</p>
+          </div>
+        </footer>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="image-dialog" aria-label="原图">
+    <div class="image-viewer-head">
+      <strong>原图</strong>
+      <button class="quiet" type="button" aria-label="关闭原图" data-close>×</button>
+    </div>
+    <p id="image-viewer-status" class="status" role="status"></p>
+    <div id="image-viewer-body"></div>
+  </dialog>
+  <dialog id="new-dialog">
+    <form id="new-form">
+      <h2>新会话</h2>
+      <label for="project">所属项目</label>
+      <select id="project"></select>
+      <label for="workspace">工作目录</label>
+      <select id="workspace" required></select>
+      <p id="new-error" class="error" role="alert"></p>
+      <div class="dialog-buttons">
+        <button class="secondary" type="button" data-close>取消</button>
+        <button id="new-create" class="primary" type="submit">创建</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="model-dialog" aria-labelledby="model-heading">
+    <form id="model-form">
+      <h2 id="model-heading">切换模型</h2>
+      <p id="model-current" class="status"></p>
+      <label for="model-option">下一轮使用</label>
+      <select id="model-option"></select>
+      <p id="model-error" class="error" role="alert"></p>
+      <div class="dialog-buttons">
+        <button class="secondary" type="button" data-close>取消</button>
+        <button id="model-apply" class="primary" type="submit">确定</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="manage-dialog">
+    <form id="manage-form">
+      <h2>会话管理</h2>
+      <label for="name">会话标题</label>
+      <input id="name" maxlength="160" required>
+      <p id="manage-error" class="error" role="alert"></p>
+      <div class="dialog-buttons">
+        <button id="archive-action" class="secondary" type="button">归档</button>
+        <button class="secondary" type="button" data-close>取消</button>
+        <button class="primary" type="submit">保存标题</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
