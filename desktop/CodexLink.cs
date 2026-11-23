@@ -13,19 +13,31 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.VisualBasic.ApplicationServices;
 
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new ControlPanel(AppDomain.CurrentDomain.BaseDirectory));
+        new PanelApplication().Run(args);
     }
 }
 
-internal sealed class ControlPanel : Form
+internal sealed class PanelApplication : WindowsFormsApplicationBase
+{
+    public PanelApplication() { IsSingleInstance = true; }
+    protected override void OnCreateMainForm() { MainForm = new ControlPanel(AppDomain.CurrentDomain.BaseDirectory); }
+    protected override void OnStartupNextInstance(StartupNextInstanceEventArgs e)
+    {
+        ((ControlPanel)MainForm).RestorePanel();
+        base.OnStartupNextInstance(e);
+    }
+}
+
+internal sealed partial class ControlPanel : Form
 {
     private const int Port = 8765;
     private static readonly Color Paper = Color.FromArgb(245, 247, 251);
@@ -37,6 +49,14 @@ internal sealed class ControlPanel : Form
     private static readonly Color Online = Color.FromArgb(24, 103, 75);
     private static readonly Color OnlineSoft = Color.FromArgb(230, 245, 237);
     private static readonly Color Error = Color.FromArgb(149, 42, 45);
+    private static readonly Color StopSoft = Color.FromArgb(255, 232, 232);
+    private static readonly Color CopySoft = Color.FromArgb(233, 238, 245);
+    private static readonly Color Teal = Color.FromArgb(15, 102, 111);
+    private static readonly Color TealSoft = Color.FromArgb(224, 246, 247);
+    private static readonly Color Amber = Color.FromArgb(130, 72, 9);
+    private static readonly Color AmberSoft = Color.FromArgb(255, 239, 210);
+    private static readonly Color Purple = Color.FromArgb(93, 63, 165);
+    private static readonly Color PurpleSoft = Color.FromArgb(241, 232, 255);
     private static readonly Regex StartupAddress = new Regex(@"http://(?<ip>\d+\.\d+\.\d+\.\d+):8765\s*$");
     private static readonly Regex PairingCode = new Regex(@"^配对码 (?<pin>[0-9]{8})\b");
     private static readonly Regex PairingRefreshUrl = new Regex(@"\Ahttp://127\.0\.0\.1:[0-9]{4,5}/connect/[a-f0-9]{48}/refresh-pairing\z");
@@ -85,7 +105,7 @@ internal sealed class ControlPanel : Form
         BackColor = Paper;
         ForeColor = Ink;
         Font = new Font("Microsoft YaHei UI", 10F);
-        ClientSize = new Size(500, 480);
+        ClientSize = new Size(500, 524);
 
         var brandMark = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom };
         using (Stream mark = typeof(ControlPanel).Assembly.GetManifestResourceStream("CodexLink.Mark.png"))
@@ -100,12 +120,18 @@ internal sealed class ControlPanel : Form
         title.Font = new Font(Font.FontFamily, 22F, FontStyle.Bold);
         status = AddLabel(this, "正在检查", 364, 26, 112, 26, ContentAlignment.MiddleCenter);
         Round(status, 13);
-        AddLabel(this, "手机和电脑连到同一局域网后，扫码打开。", 25, 61, 450, 27).ForeColor = Muted;
+        var tabs = new TabControl { AccessibleName = "连接方式与设置" };
+        tabs.SetBounds(12, 68, 476, 444);
+        Controls.Add(tabs);
+        var lan = new TabPage("局域网") { BackColor = Paper };
+        tabs.TabPages.Add(lan);
+        new RemotePages(tabs, runtime);
+        AddLabel(lan, "手机和电脑连到同一局域网后，扫码打开。", 9, 5, 450, 27).ForeColor = Muted;
 
         Panel card = new Panel { BackColor = Color.White };
-        card.SetBounds(24, 102, 452, 216);
+        card.SetBounds(8, 38, 452, 216);
         Round(card, 14);
-        Controls.Add(card);
+        lan.Controls.Add(card);
         qr = new PictureBox { SizeMode = PictureBoxSizeMode.CenterImage, AccessibleName = "手机访问二维码" };
         qr.SetBounds(12, 12, 192, 192);
         card.Controls.Add(qr);
@@ -130,25 +156,25 @@ internal sealed class ControlPanel : Form
         address.SetBounds(232, 126, 208, 25);
         address.LinkClicked += (sender, args) => OpenAddress();
         card.Controls.Add(address);
-        copy = AddButton(card, "复制地址", 232, 160, 99, 34, false);
+        copy = AddButton(card, "复制地址", 232, 160, 99, 34, CopySoft, Muted);
         copy.Click += (sender, args) => CopyAddress();
-        refreshPin = AddButton(card, "刷新配对码", 340, 160, 99, 34, false);
+        refreshPin = AddButton(card, "刷新配对码", 340, 160, 99, 34, TealSoft, Teal);
         refreshPin.Click += (sender, args) => RefreshPairingCode();
 
-        AddLabel(this, "局域网网卡", 24, 328, 254, 19).ForeColor = Muted;
+        AddLabel(lan, "局域网网卡", 8, 264, 254, 19).ForeColor = Muted;
         adapters = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "局域网网卡" };
-        adapters.SetBounds(24, 352, 272, 31);
-        Controls.Add(adapters);
-        toggle = AddButton(this, "启动服务", 316, 343, 160, 39, true);
+        adapters.SetBounds(8, 288, 272, 31);
+        lan.Controls.Add(adapters);
+        toggle = AddButton(lan, "启动服务", 300, 279, 160, 39, Online, Color.White);
         toggle.Click += (sender, args) => ToggleService();
-        desktopStatus = AddLabel(this, "共享 Codex 未连接", 24, 398, 146, 25);
+        desktopStatus = AddLabel(lan, "共享 Codex 未连接", 8, 334, 146, 25);
         desktopStatus.ForeColor = Muted;
-        restartCodex = AddButton(this, "重启 Codex", 175, 391, 128, 39, false);
+        restartCodex = AddButton(lan, "重启 Codex", 159, 327, 128, 39, AmberSoft, Amber);
         restartCodex.AccessibleDescription = "重启服务并重新打开共享 Codex。请等任务结束后使用。";
         restartCodex.Click += (sender, args) => OpenSharedDesktop(true);
-        launchDesktop = AddButton(this, "打开共享 Codex", 316, 391, 160, 39, false);
+        launchDesktop = AddButton(lan, "打开共享 Codex", 300, 327, 160, 39, AccentSoft, Accent);
         launchDesktop.Click += (sender, args) => OpenSharedDesktop();
-        hint = AddLabel(this, "", 24, 437, 452, 33);
+        hint = AddLabel(lan, "", 8, 374, 452, 33);
         hint.Font = new Font(Font.FontFamily, 9F);
 
         timer = new Timer { Interval = 750 };
@@ -159,15 +185,43 @@ internal sealed class ControlPanel : Form
             RefreshAdapters(lastAddress);
             RefreshStatus();
             timer.Start();
+            WebSnapshot previous = ReadSnapshot<WebSnapshot>("web");
+            if (!serviceEnabled && File.Exists(Path.Combine(project,"runtime","node.exe")) &&
+                (previous == null || previous.enabled) && adapters.SelectedItem != null) ToggleService();
             Activate();
+        };
+        var trayMenu = new ContextMenuStrip();
+        var tray = new NotifyIcon { Icon = Icon, Text = "Codex Link", ContextMenuStrip = trayMenu, Visible = true };
+        bool exiting = false;
+        tray.DoubleClick += (sender, args) => RestorePanel();
+        trayMenu.Items.Add("打开控制面板", null, (sender, args) => RestorePanel());
+        trayMenu.Items.Add("退出控制面板", null, (sender, args) => { exiting = true; Close(); });
+        FormClosing += (sender, args) =>
+        {
+            if (exiting || args.CloseReason != CloseReason.UserClosing) return;
+            args.Cancel = true;
+            Hide();
+            timer.Stop();
         };
         FormClosed += (sender, args) =>
         {
+            tray.Visible = false;
+            tray.Dispose();
+            trayMenu.Dispose();
             timer.Dispose();
             if (qr.Image != null) qr.Image.Dispose();
             brandMark.Image.Dispose();
             if (appIcon != null) appIcon.Dispose();
         };
+    }
+
+    internal void RestorePanel()
+    {
+        Show();
+        WindowState = FormWindowState.Normal;
+        RefreshStatus();
+        timer.Start();
+        Activate();
     }
 
     private static Label AddLabel(Control parent, string text, int x, int y, int width, int height,
@@ -179,17 +233,33 @@ internal sealed class ControlPanel : Form
         return label;
     }
 
-    private static Button AddButton(Control parent, string text, int x, int y, int width, int height, bool primary)
+    private static Button AddButton(Control parent, string text, int x, int y, int width, int height,
+        Color background, Color foreground)
     {
-        Button button = new Button {
+        Button button = new PanelButton {
             Text = text, FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false,
-            BackColor = primary ? Accent : AccentSoft, ForeColor = primary ? Color.White : Accent,
+            BackColor = background, ForeColor = foreground,
         };
         button.FlatAppearance.BorderSize = 0;
         button.SetBounds(x, y, width, height);
         Round(button, 8);
         parent.Controls.Add(button);
         return button;
+    }
+
+    private sealed class PanelButton : Button
+    {
+        public override void NotifyDefault(bool value) { base.NotifyDefault(false); }
+
+        protected override bool ShowFocusCues { get { return false; } }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (!Focused || !base.ShowFocusCues) return;
+            using (var stroke = new Pen(ForeColor) { DashStyle = DashStyle.Dot })
+                e.Graphics.DrawRectangle(stroke, 4, 4, ClientSize.Width - 9, ClientSize.Height - 9);
+        }
     }
 
     private static void Round(Control control, int radius)
@@ -241,14 +311,16 @@ internal sealed class ControlPanel : Form
 
     private void RefreshAdapters(IPAddress preferred)
     {
-        Adapter[] choices = FindAdapters().OrderByDescending(choice => choice.HasGateway).ToArray();
+        Adapter[] choices = FindAdapters().OrderByDescending(choice => choice.HasGateway &&
+            !Regex.IsMatch(choice.Name, "tun|vpn|virtual", RegexOptions.IgnoreCase)).ThenByDescending(choice => choice.HasGateway)
+            .Concat(new[] { new Adapter { Name = "仅本机和远程", Address = IPAddress.Loopback } }).ToArray();
         adapters.Items.Clear();
         adapters.Items.AddRange(choices);
         int index = Array.FindIndex(choices, choice => choice.Address.Equals(preferred));
         if (choices.Length > 0) adapters.SelectedIndex = Math.Max(index, 0);
     }
 
-    private string ReadSharedFile(string path)
+    private static string ReadSharedFile(string path)
     {
         using (FileStream file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
         using (StreamReader reader = new StreamReader(file, Encoding.UTF8))
@@ -391,7 +463,7 @@ internal sealed class ControlPanel : Form
         }
         else if (action != null && action != "restart" && DateTime.UtcNow >= deadline)
         {
-            problem = action == "start" ? "启动失败，请确认网卡可用、端口 8765 空闲。" : "服务未停止，请再试一次。";
+            problem = action == "start" ? "启动失败。请检查端口、网卡，并在「连接设置」选择 Codex 程序。" : "服务未停止，请再试一次。";
             action = null;
         }
 
@@ -406,8 +478,8 @@ internal sealed class ControlPanel : Form
             running != null ? "运行中" : serviceEnabled ? "正在恢复" : "服务已停止";
         status.BackColor = running != null ? OnlineSoft : Color.White;
         status.ForeColor = running != null ? Online : Muted;
-        toggle.BackColor = serviceEnabled ? AccentSoft : Accent;
-        toggle.ForeColor = serviceEnabled ? Accent : Color.White;
+        toggle.BackColor = serviceEnabled ? StopSoft : Online;
+        toggle.ForeColor = serviceEnabled ? Error : Color.White;
         RefreshConnectionStatus(running);
         DesktopSnapshot desktop = ReadDesktop();
         refreshPin.Enabled = running != null && action == null && !pairingRefreshing && desktop != null &&
@@ -421,7 +493,7 @@ internal sealed class ControlPanel : Form
         hint.ForeColor = problem == null ? Muted : Error;
         hint.Text = problem ?? (action == "restart" ? "正在重启服务并重新连接共享 Codex。" :
             shared ? (web == null ? "停止服务也会断开共享 Codex。" : "网页服务停止后，共享 Codex 仍可使用。") :
-            running != null ? "首次使用共享模式前，请完全退出原来的 Codex。" :
+            running != null ? "原来的 Codex 已打开时，点「重启 Codex」切换到共享模式。" :
             adapters.Items.Count == 0 ? "连接 Wi-Fi 或网线后重新打开控制面板。" : "选好网卡后启动服务。");
     }
 
@@ -479,11 +551,12 @@ internal sealed class ControlPanel : Form
                     case 22:
                         break;
                     case 20: problem = "共享后端还未就绪，请确认服务正在运行。"; break;
-                    case 21: problem = "请完全退出原来的 Codex（包括托盘），再点此按钮。"; break;
+                    case 21: problem = "Codex 已在运行，点「重启 Codex」即可切换到共享模式。"; break;
                     case 23: problem = "找不到已安装的 Codex 桌面应用。"; break;
                     case 24: problem = "共享 Codex 未能退出，请完全关闭后重试。"; break;
                     case 25: problem = "服务已重启，共享 Codex 还未连接。"; break;
                     case 26: problem = "服务重启失败，请检查网卡和端口。"; break;
+                    case 27: problem = "Windows 无法启动 Codex 桌面应用，请检查应用安装和启动别名。"; break;
                     default: problem = "未能打开共享 Codex，请再试一次。"; break;
                 }
             }
@@ -533,9 +606,13 @@ internal sealed class ControlPanel : Form
 
     private ProcessStartInfo Hidden(string filename, string arguments)
     {
-        return new ProcessStartInfo(filename, arguments) {
+        var bundled = Path.Combine(project, "runtime");
+        if (filename == "node.exe" && File.Exists(Path.Combine(bundled, filename))) filename = Path.Combine(bundled, filename);
+        var info = new ProcessStartInfo(filename, arguments) {
             WorkingDirectory = project, UseShellExecute = false, CreateNoWindow = true,
         };
+        if (Directory.Exists(bundled)) info.EnvironmentVariables["PATH"] = bundled + ";" + Environment.GetEnvironmentVariable("PATH");
+        return info;
     }
 
     private static string Quote(string value) { return '"' + value + '"'; }

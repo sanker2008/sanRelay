@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { readFile, rm, readdir } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { runtimeFile, serviceSocket } from '../lib/service-control.mjs';
+import { startDevice } from '../lib/device.mjs';
+
+const ids = [0, 1].map(() => randomBytes(8).toString('hex'));
+let origin = process.env.CLINK_TEST_ORIGIN,
+  relay;
+const devices = [];
+async function until(check) {
+  for (let i = 0; i < 60; i++) {
+    try {
+      const value = await check();
+      if (value) return value;
+    } catch {}
+    await delay(200);
+  }
+  throw Error('Timed out waiting for relay or device');
+}
+async function makeDevice(id) {
+  const local = createServer((req, res) => {
+    if (req.url === '/api/events') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('data: ready\n\n');
+    } else res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ id }));
+  });
+  const socketPath = serviceSocket(id);
+  await new Promise((resolve) => local.listen(socketPath, resolve));
+  const start = () =>
+    startDevice({ port: id, host: '127.0.0.1:8765', socketPath, gatewayToken: 'test', origin });
+  const d = { id, local, stop: start() };
+  devices.push(d);
+  async function manager(path = '/status') {
+    const { url } = JSON.parse(await readFile(runtimeFile('manager', id)));
+    const u = new URL(url);
+    const res = await fetch(new URL(path, u), {
+      method: path === '/status' ? 'GET' : 'POST',
+      headers: {
+        Authorization: 'Bearer ' + u.hash.slice(1),
+        origin: u.origin,
+      },
+    });
+    assert.equal(res.status, 200);
+    return res.json();
+  }
+  await until(() => manager());
+  await manager('/enable');
+  await until(async () => (await manager()).online);
+  const invite = await manager('/invite');
+  const url = new URL(invite.url);
+  const base = new URL('./', url);
+  const claim = () =>
+    fetch(new URL('claim', base), {
+      method: 'POST',
+      headers: { origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ invite: url.hash.slice(1) }),
+    });
+  const response = await claim();
+  assert.equal(response.status, 202);
+  const cookie = response.headers.get('set-cookie').split(';')[0];
+  assert.equal((await claim()).status, 403);
+  const get = (path, other = cookie) => fetch(new URL(path, base), { headers: { cookie: other } });
+  assert.equal((await get('api/threads')).status, 401);
+  const { code } = await response.json();
+  const approved = await manager('/approve/' + code);
+  assert.equal((await (await get('api/threads')).json()).id, id);
+  Object.assign(d, { manager, get, cookie, phone: approved.phones[0].id, start });
+  return d;
+}
+try {
+  if (!origin) {
+    const reservation = createServer();
+    await new Promise((r) => reservation.listen(0, '127.0.0.1', r));
+    const port = reservation.address().port;
+    await new Promise((r) => reservation.close(r));
+    origin = 'http://127.0.0.1:' + port;
+    relay = spawn(process.execPath, ['relay/server.mjs'], {
+      env: {
+        ...process.env,
+        PORT: String(port),
+        CLINK_COOKIE_KEY: randomBytes(32).toString('hex'),
+        CLINK_PUBLIC_ORIGIN: origin,
+      },
+      stdio: 'inherit',
+    });
+  }
+  await until(async () => (await fetch(origin + '/link/' + '0'.repeat(32) + '/')).ok);
+  const a = await makeDevice(ids[0]),
+    b = await makeDevice(ids[1]);
+  const forged = b.cookie.split('=')[0] + '=' + a.cookie.split('=')[1];
+  assert.equal((await b.get('api/threads', forged)).status, 401);
+  const stream = await a.get('api/events');
+  const reader = stream.body.getReader();
+  assert.match(new TextDecoder().decode((await reader.read()).value), /ready/);
+  await a.manager('/revoke/' + a.phone);
+  const ended = await Promise.race([
+    reader.read().then(
+      (v) => v.done,
+      () => true,
+    ),
+    delay(3000).then(() => false),
+  ]);
+  assert.equal(ended, true, 'revocation must close an open stream');
+  await until(async () => (await a.get('api/threads')).status === 401);
+  assert.equal((await (await b.get('api/threads')).json()).id, b.id);
+  await b.manager('/disable');
+  await until(async () => (await b.get('api/threads')).status === 503);
+  b.stop();
+  b.stop = b.start();
+  await until(() => b.manager());
+  await b.manager('/enable');
+  await until(async () => (await b.get('api/threads')).status === 200);
+  console.log(
+    'PASS: two devices, single-use invitations, explicit approval, tenant isolation, SSE revocation, restart',
+  );
+} finally {
+  for (const d of devices) {
+    d.stop();
+    d.local.closeAllConnections();
+    d.local.close();
+  }
+  relay?.kill();
+  const dir = new URL('../.runtime/', import.meta.url);
+  for (const file of await readdir(dir))
+    if (ids.some((id) => file.endsWith('-' + id + '.json')))
+      await rm(new URL(file, dir), { force: true });
+}

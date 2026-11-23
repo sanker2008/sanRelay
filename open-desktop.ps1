@@ -6,7 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $runtime = Join-Path $PSScriptRoot '.runtime'
-$launchRecord = Join-Path $runtime "desktop-launch-$Port.json"
+$currentSession = (Get-Process -Id $PID).SessionId
 
 function Read-DesktopState([string]$Name) {
     try {
@@ -23,15 +23,6 @@ function Get-SharedConnection {
     if ($owner) { $state }
 }
 
-function Get-DesktopRoot($Process, $ById) {
-    $parent = $ById[[int]$Process.ParentProcessId]
-    while ($parent -and $parent.CreationDate -le $Process.CreationDate) {
-        $Process = $parent
-        $parent = $ById[[int]$Process.ParentProcessId]
-    }
-    $Process
-}
-
 function Get-CurrentDesktopProcess($Record) {
     $process = Get-Process -Id $Record.ProcessId -ErrorAction SilentlyContinue
     try {
@@ -42,70 +33,50 @@ function Get-CurrentDesktopProcess($Record) {
     } catch { }
 }
 
-function Get-SharedDesktopRoot($Running, $Connection, $ById) {
-    $roots = @{}
-    if ($Connection) {
-        $relayPort = ([Uri]$Connection.url).Port
-        # Electron can own the WebSocket in a network utility child.
-        $peers = Get-NetTCPConnection -LocalAddress '127.0.0.1' -RemoteAddress '127.0.0.1' -RemotePort $relayPort -State Established -ErrorAction SilentlyContinue
-        foreach ($peer in $peers) {
-            $peerProcess = $ById[[int]$peer.OwningProcess]
-            if (-not $peerProcess) { continue }
-            $root = Get-DesktopRoot $peerProcess $ById
-            $roots[[int]$root.ProcessId] = $root
-        }
+function Get-CodexDesktopProcesses {
+    Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe' AND SessionId=$currentSession" | Where-Object {
+        $_.ExecutablePath -eq $desktop -or $_.ExecutablePath -like $packageApps
     }
-    $lastLaunch = Read-DesktopState 'desktop-launch'
-    if ($lastLaunch -and $lastLaunch.pid -is [ValueType] -and $lastLaunch.pid -gt 0) {
-        $candidate = $ById[[int]$lastLaunch.pid]
-        if ($candidate) {
-            $process = Get-CurrentDesktopProcess $candidate
-            if ($process -and [string]$process.StartTime.ToUniversalTime().Ticks -eq $lastLaunch.started) {
-                $root = Get-DesktopRoot $candidate $ById
-                $roots[[int]$root.ProcessId] = $root
+}
+
+function Stop-CodexDesktop($Running) {
+    foreach ($record in $Running) {
+        $process = Get-CurrentDesktopProcess $record
+        if ($process -and $process.MainWindowHandle -ne [IntPtr]::Zero) { $null = $process.CloseMainWindow() }
+    }
+    $grace = [DateTime]::UtcNow.AddSeconds(4)
+    $deadline = $grace.AddSeconds(6)
+    do {
+        $remaining = @(Get-CodexDesktopProcesses)
+        if (!$remaining.Count) { return }
+        if ([DateTime]::UtcNow -ge $grace) {
+            foreach ($record in $remaining) {
+                $process = Get-CurrentDesktopProcess $record
+                if ($process) {
+                    try { $process.Kill() } catch { if (!$process.HasExited) { throw } }
+                }
             }
         }
-    }
-    if ($roots.Count -ne 1) { return }
-    $shared = $roots.Values | Select-Object -First 1
-    foreach ($process in $Running) {
-        if ((Get-DesktopRoot $process $ById).ProcessId -ne $shared.ProcessId) { return }
-    }
-    $shared
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if (@(Get-CodexDesktopProcesses).Count) { throw 'Codex desktop did not exit.' }
 }
-
-function Stop-SharedDesktop($Root, $Running) {
-    $main = Get-CurrentDesktopProcess $Root
-    if ($main -and $main.CloseMainWindow()) { $null = $main.WaitForExit(3000) }
-    foreach ($record in @($Root) + @($Running | Where-Object ProcessId -ne $Root.ProcessId)) {
-        $process = Get-CurrentDesktopProcess $record
-        if ($process) {
-            Stop-Process -InputObject $process -ErrorAction Stop
-            if (-not $process.WaitForExit(3000)) { throw 'Shared Codex did not exit.' }
-        }
-    }
-}
-
 $package = Get-AppxPackage -Name 'OpenAI.Codex' | Sort-Object Version -Descending | Select-Object -First 1
 if (-not $package) { exit 23 }
 $desktop = Join-Path $package.InstallLocation 'app/ChatGPT.exe'
 if (-not (Test-Path -LiteralPath $desktop -PathType Leaf)) { exit 23 }
-$packageApps = Join-Path (Split-Path -Parent $package.InstallLocation) 'OpenAI.Codex_*\app\ChatGPT.exe'
+$alias = Join-Path $env:LOCALAPPDATA ('Microsoft\WindowsApps\' + $package.PackageFamilyName + '\chatgpt-desktop.exe')
+$desktopLauncher = if (Test-Path -LiteralPath $alias -PathType Leaf) { $alias } else { $desktop }
+$packageApps = Join-Path (Split-Path -Parent $package.InstallLocation) ("OpenAI.Codex_*__" + $package.PublisherId + "\app\ChatGPT.exe")
 $connection = Get-SharedConnection
 if (-not $Restart) {
     if (-not $connection) { exit 20 }
     if ($connection.desktop -gt 0) { exit 22 }
 }
-$running = @(Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe'" | Where-Object {
-    $_.ExecutablePath -eq $desktop -or $_.ExecutablePath -like $packageApps
-})
+$running = @(Get-CodexDesktopProcesses)
 if ($running.Count) {
     if (-not $Restart) { exit 21 }
-    $byId = @{}
-    foreach ($process in $running) { $byId[[int]$process.ProcessId] = $process }
-    $shared = Get-SharedDesktopRoot $running $connection $byId
-    if (-not $shared) { exit 21 }
-    try { Stop-SharedDesktop $shared $running }
+    try { Stop-CodexDesktop $running }
     catch {
         [Console]::Error.WriteLine($_.Exception.Message)
         exit 24
@@ -136,15 +107,15 @@ if ($Restart) {
 $env:CODEX_APP_SERVER_WS_URL = $connection.url
 $env:CODEX_APP_SERVER_FORCE_CLI = '0'
 $env:NO_PROXY = (@($env:NO_PROXY, '127.0.0.1', 'localhost') | Where-Object { $_ }) -join ','
-$launch = New-Object Diagnostics.ProcessStartInfo($desktop)
+$launch = New-Object Diagnostics.ProcessStartInfo($desktopLauncher)
 $launch.UseShellExecute = $false
 $launch.WorkingDirectory = $PSScriptRoot
-$process = [Diagnostics.Process]::Start($launch)
+try { $process = [Diagnostics.Process]::Start($launch) }
+catch {
+    [Console]::Error.WriteLine('Could not start the Codex desktop application: ' + $_.Exception.GetBaseException().Message)
+    exit 27
+}
 try {
-    try {
-        @{ pid = $process.Id; started = [string]$process.StartTime.ToUniversalTime().Ticks } |
-            ConvertTo-Json -Compress | Set-Content -LiteralPath $launchRecord -Encoding Ascii
-    } catch { [Console]::Error.WriteLine($_.Exception.Message) }
     if ($Restart) {
         $deadline = [DateTime]::UtcNow.AddSeconds(25)
         do {

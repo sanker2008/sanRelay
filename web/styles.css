@@ -116,7 +116,19 @@ input, select {
 .thread-title { display: block; font-size: 14px; font-weight: 630; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .thread-sub { display: flex; justify-content: space-between; gap: 10px; margin-top: 4px; font-size: 12px; color: var(--muted); }
 .thread-project { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.thread-sub time { flex: none; }
+.thread-sub time, .thread-running { flex: none; }
+.thread-running {
+  align-self: center;
+  width: 12px;
+  height: 12px;
+  border: 2px solid #b6dacc;
+  border-top-color: #18674b;
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .thread-running { animation: thread-spin .9s linear infinite; }
+}
+@keyframes thread-spin { to { transform: rotate(1turn); } }
 .sidebar-error { padding: 8px 17px 14px; }
 .chat { display: flex; flex-direction: column; }
 .blank { display: grid; place-items: center; align-content: center; gap: 10px; height: 100%; padding: 20px; text-align: center; }
@@ -206,6 +218,16 @@ dialog h2 { font-size: 21px; margin-bottom: 3px; }
   .sidebar, .chat { height: 100%; border: 0; }
   .sidebar { background: var(--paper); }
   .app[data-view="list"] .chat, .app[data-view="chat"] .sidebar { display: none; }
+  .thread { position: relative; }
+  .thread:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    inset-inline: 11px;
+    bottom: -4px;
+    height: 1px;
+    background: #e5eaf2;
+    pointer-events: none;
+  }
   .back { display: block; min-width: 37px; padding: 3px; font-size: 30px; }
   .chat-head { min-height: 61px; gap: 6px; padding: 6px 12px 6px 6px; }
   .chat-model { max-width: 96px; padding-inline: 7px; }

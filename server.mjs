@@ -227,7 +227,11 @@ async function handle(req, res) {
     return json(res, result.status, result.cookie ? { paired: true } : { error: result.error },
       result.cookie ? { 'Set-Cookie': result.cookie } : undefined);
   }
-  const session = access.authenticate(req);
+  const deviceSession = req.headers['x-codex-link-device-session'];
+  const deviceExpiry = Number(req.headers['x-codex-link-device-expiry']);
+  const session = typeof deviceSession === 'string' && /^[a-f0-9]{64}$/.test(deviceSession) &&
+    Number.isSafeInteger(deviceExpiry) && deviceExpiry > Date.now()
+    ? { token: deviceSession, expiry: deviceExpiry } : access.authenticate(req);
   if (!session) throw new HttpError(401, '请先输入电脑上的配对码。');
 
   if (req.method === 'GET' && path.startsWith('/api/images/')) {

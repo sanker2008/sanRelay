@@ -8,11 +8,13 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "check": "node --check server.mjs && node --check lib/access.mjs && node --check lib/app-server-worker.mjs && node --check lib/codex.mjs && node --check lib/conversations.mjs && node --check lib/images.mjs && node --check lib/presence.mjs && node --check lib/qr.mjs && node --check lib/shared-transport.mjs && node --check lib/service-control.mjs && node --check lib/web-gateway.mjs && node --check lib/web-service.mjs && node --check web/app.js"
+    "check": "node --check server.mjs && node --check lib/access.mjs && node --check lib/app-server-worker.mjs && node --check lib/codex.mjs && node --check lib/conversations.mjs && node --check lib/images.mjs && node --check lib/presence.mjs && node --check lib/qr.mjs && node --check lib/shared-transport.mjs && node --check lib/service-control.mjs && node --check lib/web-gateway.mjs && node --check lib/web-service.mjs && node --check web/app.js && node --check lib/remote.mjs && node --check lib/device.mjs && node --check relay/server.mjs && node --check relay/pair.js",
+    "test:relay": "node tests/device-relay.mjs"
   },
   "dependencies": {
     "markdown-it": "15.0.3",
     "qrcode-generator": "^2.0.4",
-    "sharp": "0.35.5"
+    "sharp": "0.35.5",
+    "ws": "8.23.0"
   }
 }

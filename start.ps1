@@ -8,6 +8,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$settingsPath = Join-Path $PSScriptRoot '.runtime/settings.json'
+if (-not $CodexExe -and (Test-Path $settingsPath)) {
+    $CodexExe = (Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json).codexExe
+}
 
 if (-not $CodexExe) { $CodexExe = $env:CODEX_LAN_EXECUTABLE }
 
@@ -56,14 +60,28 @@ if ($Background) {
 }
 
 if (-not $CodexExe) {
-    $package = Get-AppxPackage -Name 'OpenAI.Codex' | Sort-Object Version -Descending | Select-Object -First 1
+    try { $package = Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction Stop | Sort-Object Version -Descending | Select-Object -First 1 }
+    catch { $package = $null }
     if ($package) {
         $bundled = Join-Path $package.InstallLocation 'app/resources/codex.exe'
-        if (Test-Path -LiteralPath $bundled -PathType Leaf) { $CodexExe = $bundled }
+        if (Test-Path -LiteralPath $bundled -PathType Leaf) {
+            try {
+                & $bundled --version 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) { $CodexExe = $bundled }
+            } catch {
+                # Some Store installations allow reading the file but block direct execution.
+            }
+        }
     }
     if (-not $CodexExe) {
         $command = Get-Command codex.exe -ErrorAction SilentlyContinue
         if ($command) { $CodexExe = $command.Source }
+    }
+    if (-not $CodexExe) {
+        $bin = Join-Path $env:LOCALAPPDATA 'OpenAI/Codex/bin'
+        $candidate = Get-ChildItem -Path "$bin/*/codex.exe" -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($candidate) { $CodexExe = $candidate.FullName }
     }
 }
 

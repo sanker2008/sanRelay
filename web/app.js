@@ -44,7 +44,7 @@ const thumbnailObserver = typeof IntersectionObserver === 'function' ? new Inter
 }, { root: $('transcript'), rootMargin: '96px 0px' }) : null;
 
 async function api(path, data, signal) {
-  const response = await fetch(path, data === undefined ? { signal } : {
+  const response = await fetch("." + path, data === undefined ? { signal } : {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
@@ -88,8 +88,14 @@ function renderList() {
     const sub = element('span', 'thread-sub');
     const project = element('span', 'thread-project', folderName(thread.cwd));
     const running = thread.status === 'active' || (thread.id === state.selected?.id && isRunning(state.run));
-    const date = element('time', '', running ? '进行中' : rowDate(thread.updatedAt));
-    sub.append(project, date);
+    const detail = running
+      ? element('span', 'thread-running')
+      : element('time', '', rowDate(thread.updatedAt));
+    if (running) {
+      detail.setAttribute('role', 'img');
+      detail.setAttribute('aria-label', '进行中');
+    }
+    sub.append(project, detail);
     button.append(title, sub);
     return button;
   });
@@ -114,6 +120,11 @@ async function refreshList() {
 }
 
 function showGate() {
+  if (location.pathname.startsWith('/link/')) {
+    const form = $('pair-form');
+    form.querySelector('p').textContent = '请在电脑控制面板打开远程访问，生成二维码并用这部手机扫码。';
+    for (const item of form.querySelectorAll('label,input,button')) item.hidden = true;
+  }
   clearInterval(presenceTimer);
   presenceTimer = undefined;
   clearSelection();
@@ -240,6 +251,7 @@ function messageImage(src, alt = '消息图片') {
   if (!stored && src !== '/codex-link.png' && !/^data:image\/(jpeg|png|webp);base64,/.test(src)) {
     return element('span', '', alt);
   }
+  if (src.startsWith('/')) src = '.' + src;
   const button = element('button', 'secondary message-media');
   button.type = 'button';
   button.setAttribute('aria-label', '查看原图：' + alt);
@@ -277,7 +289,7 @@ function renderMarkdown(content, text, imageSources) {
   }
   content.textContent = text;
   content.classList.add('plain-message');
-  markdownRequest ??= import('/markdown-it.mjs')
+  markdownRequest ??= import('./markdown-it.mjs')
     .then(({ default: markdownit }) => { markdown = markdownit({ html: false, linkify: true, breaks: true }); })
     .catch(() => { markdownRequest = undefined; });
   void markdownRequest.then(() => { if (markdown && content.isConnected) apply(); });
@@ -477,7 +489,7 @@ async function syncCompleted(id, selection, run) {
 function observe(id, selection, recovering = false) {
   clearTimeout(state.reconnect);
   state.reconnect = null;
-  const events = new EventSource('/api/events?id=' + id + '&incremental=1');
+  const events = new EventSource('./api/events?id=' + id + '&incremental=1');
   state.events = events;
   const current = () => selection === state.selection && state.events === events;
   const update = (run) => {
@@ -851,10 +863,11 @@ window.addEventListener('pagehide', () => {
   presenceTimer = undefined;
   const payload = new Blob([JSON.stringify({ viewId, sequence: ++sequence, online: false })],
     { type: 'application/json' });
-  navigator.sendBeacon('/api/presence', payload);
+  navigator.sendBeacon('./api/presence', payload);
 });
 window.addEventListener('pageshow', startPresence);
 
+if (location.pathname.startsWith('/link/')) showGate();
 void refreshList().then(showApp).catch((error) => {
   if (error.message !== '请先输入电脑上的配对码。') $('pair-error').textContent = error.message;
 });
