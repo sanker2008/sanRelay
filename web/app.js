@@ -1,4 +1,8 @@
 const $ = (id) => document.getElementById(id);
+// WebKit exposes a separate pinch gesture on touch devices.
+for (const type of ['gesturestart', 'gesturechange']) {
+  document.addEventListener(type, event => event.preventDefault(), { passive: false });
+}
 let markdown;
 let markdownRequest;
 const renderedMessages = new WeakMap();
@@ -26,6 +30,28 @@ const isRunning = (run) => run?.status === 'starting' || run?.status === 'inProg
 const threadPath = (id, action = '') => '/api/threads/' + id + (action ? '/' + action : '');
 const viewId = [...crypto.getRandomValues(new Uint8Array(12))]
   .map((byte) => byte.toString(16).padStart(2, '0')).join('');
+const draftPrefix = 'codex-link.draft:' + location.pathname + ':';
+const memoryDrafts = new Map();
+const sendingThreads = new Set();
+function readDraft(id) {
+  if (memoryDrafts.has(id)) return memoryDrafts.get(id);
+  try { return localStorage.getItem(draftPrefix + id) ?? ''; } catch { return ''; }
+}
+function writeDraft(id, value) {
+  const hadText = Boolean(readDraft(id).trim());
+  try {
+    if (value) localStorage.setItem(draftPrefix + id, value);
+    else localStorage.removeItem(draftPrefix + id);
+    memoryDrafts.delete(id);
+  } catch { memoryDrafts.set(id, value); }
+  if (hadText !== Boolean(value.trim())) renderList();
+}
+window.addEventListener('storage', ({ key }) => {
+  if (key === null || key.startsWith(draftPrefix)) renderList();
+});
+$('message').addEventListener('input', () => {
+  if (state.selected) writeDraft(state.selected.id, $('message').value);
+});
 let sequence = 0;
 let presenceTimer;
 let projectLoad = 0;
@@ -46,6 +72,7 @@ const thumbnailObserver = typeof IntersectionObserver === 'function' ? new Inter
 async function api(path, data, signal) {
   const response = await fetch("." + path, data === undefined ? { signal } : {
     method: 'POST',
+    signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
   });
@@ -53,6 +80,7 @@ async function api(path, data, signal) {
   if (!response.ok) {
     if (response.status === 401 && path !== '/api/pair') showGate();
     const error = new Error(result.error || '操作失败，请再试一次。');
+    error.status = response.status;
     error.code = result.code;
     throw error;
   }
@@ -78,44 +106,60 @@ function rowDate(timestamp) {
     : { month: 'numeric', day: 'numeric' }).format(date);
 }
 
+function setThreadRun(run) {
+  state.run = run;
+  const thread = state.threads.find(entry => entry.id === state.selected?.id);
+  if (!thread || !run) return;
+  const running = isRunning(run);
+  if ((thread.status === 'active') === running) return;
+  thread.status = running ? 'active' : 'idle';
+  renderList();
+}
+
 function renderList() {
-  const rows = state.threads.map((thread) => {
+  const focusedId = document.activeElement?.dataset.threadId;
+  const ordered = state.archived ? state.threads : [...state.threads].sort((left, right) =>
+    Number(right.status === 'active') - Number(left.status === 'active') || right.updatedAt - left.updatedAt);
+  const rows = ordered.map((thread) => {
     const button = element('button', 'thread');
     button.type = 'button';
     button.dataset.threadId = thread.id;
     button.setAttribute('aria-current', String(state.selected?.id === thread.id));
     const title = element('span', 'thread-title', thread.title);
+    if (readDraft(thread.id).trim()) title.prepend(element('span', 'thread-draft', '草稿'));
     const sub = element('span', 'thread-sub');
     const project = element('span', 'thread-project', folderName(thread.cwd));
-    const running = thread.status === 'active' || (thread.id === state.selected?.id && isRunning(state.run));
-    const detail = running
-      ? element('span', 'thread-running')
-      : element('time', '', rowDate(thread.updatedAt));
-    if (running) {
-      detail.setAttribute('role', 'img');
-      detail.setAttribute('aria-label', '进行中');
+    sub.append(project, element('time', '', rowDate(thread.updatedAt)));
+    if (thread.status === 'active') {
+      sub.append(element('span', 'thread-running', '执行中'));
     }
-    sub.append(project, detail);
     button.append(title, sub);
     return button;
   });
   $('threads').replaceChildren(...(rows.length ? rows
     : [element('p', 'empty', state.archived ? '暂无归档会话' : '暂无会话')]));
+  if (focusedId) rows.find((row) => row.dataset.threadId === focusedId)?.focus({ preventScroll: true });
 }
 
-async function refreshList() {
+let listPending = false;
+async function refreshList(background = false) {
+  if (background && listPending) return;
+  listPending = true;
   const seq = ++state.refreshing;
   const path = '/api/threads?' + (state.archived ? 'archived=1' : 'limit=' + recentLimit.value);
   try {
     const result = await api(path);
     if (seq !== state.refreshing) return;
-    state.threads = result.threads;
     state.workspace = result.workspace;
     $('list-error').textContent = '';
+    if (background && JSON.stringify(state.threads) === JSON.stringify(result.threads)) return;
+    state.threads = result.threads;
     renderList();
   } catch (error) {
     if (seq === state.refreshing) $('list-error').textContent = error.message;
     throw error;
+  } finally {
+    if (seq === state.refreshing) listPending = false;
   }
 }
 
@@ -137,6 +181,7 @@ function showApp() {
   $('gate').hidden = true;
   $('app').hidden = false;
   startPresence();
+  if (history.state?.codexThread && !state.selected) restoreThread();
 }
 
 function heartbeat() {
@@ -174,6 +219,8 @@ function renderChat(scrollDown = false) {
   $('composer').hidden = state.archived;
   $('archived-note').hidden = !state.archived;
   $('send').textContent = state.sending ? '发送中' : canSteer ? '补充' : '发送';
+  $('send').setAttribute('aria-label', $('send').textContent);
+  $('send').classList.toggle('send-arrow', !state.sending && !canSteer);
   $('send').disabled = state.chatLoading || state.sending || state.stopping || state.readingImages || (busy && !canSteer);
   $('attach-image').disabled = state.chatLoading || state.sending || state.readingImages || state.attachments.length >= 3;
   $('message').placeholder = canSteer ? '补充本轮指令' : '发送消息给 Codex';
@@ -471,7 +518,7 @@ async function readLatest(id, selection, preserveOlder = false, latestOnly = fal
     state.turns = result.turns;
     state.cursor = result.cursor;
   }
-  if (!state.events && 'run' in result) state.run = result.run;
+  if (!state.events && 'run' in result) setThreadRun(result.run);
   renderChat();
 }
 
@@ -494,7 +541,7 @@ function observe(id, selection, recovering = false) {
   const current = () => selection === state.selection && state.events === events;
   const update = (run) => {
     const previous = state.run;
-    state.run = run;
+    setThreadRun(run);
     if (previous?.key !== state.run?.key) state.steered = false;
     renderChat();
     if (state.run && !isRunning(state.run) &&
@@ -533,11 +580,18 @@ function observe(id, selection, recovering = false) {
   });
 }
 
-async function openThread(thread) {
+async function openThread(thread, recordHistory = true) {
+  if (recordHistory) {
+    const route = { codexThread: thread.id, archived: state.archived };
+    if (history.state?.codexThread) history.replaceState(route, '');
+    else history.pushState(route, '');
+  }
   clearSelection();
   const selection = state.selection;
   state.conversationRequest = new AbortController();
   state.selected = thread;
+  $('message').value = readDraft(thread.id);
+  state.sending = sendingThreads.has(thread.id);
   state.chatLoading = true;
   $('app').dataset.view = 'chat';
   $('blank').hidden = true;
@@ -594,13 +648,37 @@ $('threads').addEventListener('click', (event) => {
   const thread = state.threads.find((entry) => entry.id === id);
   if (thread) void openThread(thread);
 });
-$('back').addEventListener('click', () => {
+function showList() {
   clearSelection();
   renderList();
   void refreshList().catch(() => {});
+}
+function restoreThread() {
+  const { codexThread, archived } = history.state;
+  state.archived = Boolean(archived);
+  $('recent').setAttribute('aria-pressed', String(!state.archived));
+  $('archived').setAttribute('aria-pressed', String(state.archived));
+  recentLimit.hidden = state.archived;
+  const thread = state.threads.find(entry => entry.id === codexThread);
+  void openThread(thread ?? { id: codexThread, title: '' }, false);
+}
+function backToList() {
+  if (history.state?.codexThread) history.back();
+  else showList();
+}
+window.addEventListener('popstate', () => {
+  if ($('app').hidden) return;
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+  if (history.state?.codexThread) restoreThread();
+  else showList();
 });
-$('recent').addEventListener('click', () => { void switchList(false).catch(() => {}); });
-$('archived').addEventListener('click', () => { void switchList(true).catch(() => {}); });
+$('back').addEventListener('click', backToList);
+for (const tab of ['recent', 'archived']) {
+  $(tab).addEventListener('click', () => {
+    if (history.state?.codexThread) history.back();
+    void switchList(tab === 'archived').catch(() => {});
+  });
+}
 recentLimit.addEventListener('change', () => {
   try { localStorage.setItem(recentLimitPreference, recentLimit.value); } catch {}
   void refreshList().catch(() => {});
@@ -728,8 +806,7 @@ $('archive-action').addEventListener('click', () => {
   void during($('manage-form'), async () => {
     await api(threadPath(state.selected.id, state.archived ? 'restore' : 'archive'), {});
     $('manage-dialog').close();
-    clearSelection();
-    await refreshList();
+    backToList();
   }, 'manage-error');
 });
 for (const button of document.querySelectorAll('[data-close]')) {
@@ -742,7 +819,8 @@ $('image-dialog').addEventListener('close', () => {
 });
 
 async function sendMessage() {
-  const text = $('message').value.trim();
+  const draft = $('message').value;
+  const text = draft.trim();
   const attachments = state.attachments;
   if ((!text && !attachments.length) || state.archived || !state.selected ||
       state.sending || state.stopping || state.chatLoading || state.readingImages) return;
@@ -751,10 +829,10 @@ async function sendMessage() {
   if (running && (!turnId || state.run.status !== 'inProgress')) return;
   const { id } = state.selected;
   const selection = state.selection;
+  sendingThreads.add(id);
   state.sending = true;
   if (!running) state.steered = false;
   $('chat-error').textContent = '';
-  $('message').value = '';
   state.attachments = [];
   renderAttachments();
   renderChat(true);
@@ -765,23 +843,26 @@ async function sendMessage() {
       if (selection === state.selection) {
         state.steered = true;
       }
-      return;
+    } else {
+      const selectedModel = modelChoices.get(id);
+      const { run, modelApplied } = await api(threadPath(id, 'send'), { ...payload, model: selectedModel?.id });
+      if (modelApplied && modelChoices.get(id) === selectedModel) modelChoices.delete(id);
+      if (selection === state.selection) {
+        if (modelApplied && selectedModel) state.selected.model = selectedModel.id;
+        if (state.run?.key !== run.key) setThreadRun(run);
+      }
     }
-    const selectedModel = modelChoices.get(id);
-    const { run, modelApplied } = await api(threadPath(id, 'send'), { ...payload, model: selectedModel?.id });
-    if (modelApplied && modelChoices.get(id) === selectedModel) modelChoices.delete(id);
-    if (selection !== state.selection) return;
-    if (modelApplied && selectedModel) state.selected.model = selectedModel.id;
-    if (state.run?.key !== run.key) state.run = run;
+    if (readDraft(id) === draft) writeDraft(id, '');
+    if (state.selected?.id === id && $('message').value === draft) $('message').value = '';
   } catch (error) {
     if (selection !== state.selection) return;
-    if (!$('message').value) $('message').value = text;
     state.attachments = attachments;
     renderAttachments();
     if (error.code === 'thread_in_use') state.run = null;
     $('chat-error').textContent = error.message;
   } finally {
-    if (selection === state.selection) {
+    sendingThreads.delete(id);
+    if (state.selected?.id === id) {
       state.sending = false;
       renderChat(true);
     }
@@ -867,7 +948,67 @@ window.addEventListener('pagehide', () => {
 });
 window.addEventListener('pageshow', startPresence);
 
+setInterval(() => {
+  if (!document.hidden && !$('app').hidden && !state.selected && !state.archived) {
+    void refreshList(true).catch(() => {});
+  }
+}, 12000);
+
+const desktopDialog = $('desktop-dialog');
+let desktopWatch = 0;
+let desktopTimer;
+
+function desktopView(message, mode) {
+  $('desktop-status').textContent = message;
+  for (const action of ['start', 'restart']) {
+    $('desktop-' + action).hidden = mode === 'confirm';
+    $('desktop-' + action).disabled = mode === 'busy';
+  }
+  $('desktop-confirm').hidden = mode !== 'confirm';
+}
+
+async function checkDesktop(action, polling = false) {
+  clearTimeout(desktopTimer);
+  const watch = ++desktopWatch;
+  if (!polling) desktopView(action ? '正在发送指令…' : '正在连接电脑…', 'busy');
+  try {
+    const job = await api('/api/desktop' + (action ? '/' + action : ''), action ? {} : undefined, AbortSignal.timeout(8000));
+    if (watch !== desktopWatch) return;
+    if (job.state !== 'running') {
+      desktopView(job.message || 'Codex 关闭或崩溃后，可以从这里启动。', 'ready');
+      if (job.state === 'done') void refreshList().catch(() => {});
+      return;
+    }
+    desktopView(job.action === 'restart' ? '正在重启，等待电脑重新连接…' : '正在启动，等待 Codex 连接…', 'busy');
+  } catch (error) {
+    if (watch !== desktopWatch) return;
+    if (error.status && error.status < 500) {
+      desktopView(error.status === 404 ? '请更新电脑上的 Codex Link。' : error.message, 'busy');
+      return;
+    }
+    desktopView('暂时无法确认电脑状态，正在重新连接…', 'busy');
+  }
+  desktopTimer = setTimeout(() => void checkDesktop(undefined, true), 2500);
+}
+
+$('desktop-controls').addEventListener('click', () => {
+  desktopDialog.showModal();
+  void checkDesktop();
+});
+desktopDialog.addEventListener('close', () => { desktopWatch++; clearTimeout(desktopTimer); });
+$('desktop-start').addEventListener('click', () => void checkDesktop('start'));
+$('desktop-restart').addEventListener('click', () => {
+  desktopView('重启会关闭电脑上的 Codex，可能中断正在执行的任务。手机会短暂断开。', 'confirm');
+});
+$('desktop-confirm').addEventListener('click', () => void checkDesktop('restart'));
+
 if (location.pathname.startsWith('/link/')) showGate();
-void refreshList().then(showApp).catch((error) => {
+void api('/api/desktop').catch(error => {
+  if (error.status === 404) return refreshList();
+  throw error;
+}).then(() => {
+  showApp();
+  void refreshList().catch(() => {});
+}).catch((error) => {
   if (error.message !== '请先输入电脑上的配对码。') $('pair-error').textContent = error.message;
 });

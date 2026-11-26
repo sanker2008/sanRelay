@@ -1,6 +1,7 @@
 param(
     [ValidateRange(1024, 65535)][int]$Port = 8765,
     [switch]$Restart,
+    [switch]$WaitForDesktop,
     [string]$Address = 'auto'
 )
 
@@ -116,12 +117,11 @@ catch {
     exit 27
 }
 try {
-    if ($Restart) {
+    if ($Restart -or $WaitForDesktop) {
         $deadline = [DateTime]::UtcNow.AddSeconds(25)
         do {
             $current = Read-DesktopState 'desktop'
             if ($current.pid -eq $connection.pid -and $current.desktop -gt 0) { exit 0 }
-            if ($process.HasExited) { break }
             Start-Sleep -Milliseconds 200
         } while ([DateTime]::UtcNow -lt $deadline)
         exit 25

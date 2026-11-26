@@ -8,6 +8,7 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 internal sealed partial class ControlPanel
 {
@@ -44,7 +45,7 @@ internal sealed partial class ControlPanel
         private readonly JavaScriptSerializer json = new JavaScriptSerializer();
         private readonly System.Threading.SemaphoreSlim requests = new System.Threading.SemaphoreSlim(1, 1);
         private readonly Timer poll = new Timer { Interval = 1500 };
-        private readonly TabPage remote = new TabPage("远程访问") { BackColor = Paper };
+        private readonly Panel remote;
         private readonly PictureBox qr = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, AccessibleName = "远程配对二维码" };
         private readonly ListBox phones = new ListBox {
             AccessibleName = "已配对手机", BorderStyle = BorderStyle.None, IntegralHeight = false,
@@ -74,18 +75,18 @@ internal sealed partial class ControlPanel
         private string lastImage;
         private string phoneToRevoke;
 
-        public RemotePages(TabControl tabs, string runtime)
+        public RemotePages(Panel remote, Panel config, string runtime)
         {
             this.runtime = runtime;
-            tabs.TabPages.Add(remote);
-            Panel connectionCard = AddRemoteCard(remote, 12, 60);
+            this.remote = remote;
+            Panel connectionCard = AddRemoteCard(remote, 0, 60);
             status = AddSectionTitle(connectionCard, "正在检查服务…", 14, 8, 258);
             statusHint = AddLabel(connectionCard, "", 14, 31, 260, 22);
             statusHint.ForeColor = Muted;
             toggle = AddButton(connectionCard, "开启远程访问", 294, 13, 128, 34, Online, Color.White);
             toggle.Click += async (sender, args) => await Update(state != null && state.enabled ? "/disable" : "/enable");
 
-            pairing = AddRemoteCard(remote, 84, 76);
+            pairing = AddRemoteCard(remote, 68, 76);
             pairIdle = new Panel { Dock = DockStyle.Fill };
             pairing.Controls.Add(pairIdle);
             AddSectionTitle(pairIdle, "配对新手机", 14, 13, 260);
@@ -158,8 +159,6 @@ internal sealed partial class ControlPanel
             status.Text = "正在检查服务…";
             statusHint.Text = "";
 
-            var config = new TabPage("连接设置") { BackColor = Paper };
-            tabs.TabPages.Add(config);
             BuildSettings(config);
 
             remote.VisibleChanged += async (sender, args) =>
@@ -182,7 +181,7 @@ internal sealed partial class ControlPanel
         private static Panel AddRemoteCard(Control parent, int top, int height)
         {
             var card = new Panel { BackColor = Color.White };
-            card.SetBounds(16, top, 436, height);
+            card.SetBounds(0, top, 470, height);
             Round(card, 12);
             parent.Controls.Add(card);
             return card;
@@ -293,31 +292,86 @@ internal sealed partial class ControlPanel
             if (previous != null) previous.Dispose();
         }
 
-        private void BuildSettings(TabPage config)
+        private static TextBox AddPathField(Panel parent, string name, int x, int y, int width)
+        {
+            var surface = new Panel { BackColor = Paper };
+            surface.SetBounds(x, y, width, 34);
+            Round(surface, 9);
+            parent.Controls.Add(surface);
+            var field = new TextBox { AccessibleName = name, BorderStyle = BorderStyle.None,
+                BackColor = Paper, ForeColor = Ink };
+            field.SetBounds(10, 6, width - 20, 22);
+            surface.Controls.Add(field);
+            surface.Click += (sender, args) => field.Focus();
+            return field;
+        }
+
+        private void BuildSettings(Panel config)
         {
             const string instructions = "修改中继后需重启网页服务。修改 Codex 路径后需重启共享后端。";
             string file = Path.Combine(runtime, "settings.json");
-            AddLabel(config, "中继地址（留空使用安装包默认地址）", 16, 24, 434, 26);
-            var relay = new TextBox { AccessibleName = "中继地址" };
-            relay.SetBounds(16, 57, 436, 30);
-            config.Controls.Add(relay);
+            Panel surface = AddRemoteCard(config, 0, 353);
+            AddSectionTitle(surface, "服务配置", 16, 10, 402);
+            AddLabel(surface, "中继地址（留空使用安装包默认地址）", 16, 48, 400, 26);
+            var relay = AddPathField(surface, "中继地址", 16, 80, 435);
 
-            AddLabel(config, "Codex 程序（留空自动检测）", 16, 109, 434, 26);
-            var exe = new TextBox { AccessibleName = "Codex 程序路径" };
-            exe.SetBounds(16, 142, 342, 30);
-            config.Controls.Add(exe);
-            Button browse = AddButton(config, "浏览…", 370, 138, 82, 34, CopySoft, Muted);
+            AddLabel(surface, "Codex 程序（留空自动检测）", 16, 124, 400, 26);
+            var exe = AddPathField(surface, "Codex 程序路径", 16, 155, 338);
+            Button browse = AddButton(surface, "浏览…", 366, 155, 85, 34, CopySoft, Muted);
             browse.Click += (sender, args) =>
             {
                 using (var picker = new OpenFileDialog { Filter = "Codex 程序|codex.exe" })
                     if (picker.ShowDialog(config.FindForm()) == DialogResult.OK) exe.Text = picker.FileName;
             };
-            Button save = AddButton(config, "保存设置", 16, 197, 120, 36, AccentSoft, Accent);
-            Label note = AddLabel(config, instructions, 16, 241, 436, 66);
+            Button save = AddButton(surface, "保存设置", 331, 291, 120, 36, Accent, Color.White);
+            Label note = AddLabel(surface, instructions, 16, 239, 435, 48);
             note.ForeColor = Muted;
+            var startup = new CheckBox {
+                Text = "登录 Windows 后自动启动 Codex Link（托盘）", AutoCheck = false,
+                ForeColor = Ink, BackColor = Color.Transparent
+            };
+            startup.SetBounds(16, 198, 435, 36);
+            surface.Controls.Add(startup);
+            const string runPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+            const string approvalPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+            const string entry = "Codex Link";
+            string command = "\"" + Path.Combine(Path.GetDirectoryName(runtime), "Codex Link.exe") + "\" --tray";
+            Action readStartup = () => {
+                using (var run = Registry.CurrentUser.OpenSubKey(runPath))
+                using (var approval = Registry.CurrentUser.OpenSubKey(approvalPath))
+                {
+                    var flag = approval == null ? null : approval.GetValue(entry) as byte[];
+                    startup.Checked = run != null && String.Equals(run.GetValue(entry) as string, command,
+                        StringComparison.OrdinalIgnoreCase) && (flag == null || flag.Length == 0 || (flag[0] & 1) == 0);
+                }
+            };
+            config.VisibleChanged += (sender, args) => {
+                if (!config.Visible) return;
+                try { readStartup(); startup.Enabled = true; }
+                catch (Exception err) { startup.Enabled = false; note.ForeColor = Error; note.Text = err.Message; }
+            };
+            startup.Click += (sender, args) => {
+                try
+                {
+                    using (var run = Registry.CurrentUser.CreateSubKey(runPath))
+                    {
+                        if (startup.Checked) run.DeleteValue(entry, false);
+                        else
+                        {
+                            using (var approval = Registry.CurrentUser.OpenSubKey(approvalPath, true))
+                                if (approval != null) approval.DeleteValue(entry, false);
+                            run.SetValue(entry, command);
+                        }
+                    }
+                    readStartup();
+                    note.ForeColor = Online;
+                    note.Text = startup.Checked ? "已开启。下次登录后，Codex Link 将在系统托盘运行。" : "已关闭 Codex Link 开机启动。";
+                }
+                catch (Exception err) { note.ForeColor = Error; note.Text = err.Message; }
+            };
             var install = new LinkLabel { Text = "获取 Codex 桌面应用", LinkColor = Accent };
-            install.SetBounds(16, 325, 230, 28);
-            config.Controls.Add(install);
+            install.SetBounds(16, 295, 230, 28);
+            surface.Controls.Add(install);
             install.LinkClicked += (sender, args) =>
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://openai.com/codex/") { UseShellExecute = true });
 

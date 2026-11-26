@@ -29,10 +29,13 @@ internal static class Program
 internal sealed class PanelApplication : WindowsFormsApplicationBase
 {
     public PanelApplication() { IsSingleInstance = true; }
-    protected override void OnCreateMainForm() { MainForm = new ControlPanel(AppDomain.CurrentDomain.BaseDirectory); }
+    protected override void OnCreateMainForm()
+    {
+        MainForm = new ControlPanel(AppDomain.CurrentDomain.BaseDirectory, CommandLineArgs.Contains("--tray"));
+    }
     protected override void OnStartupNextInstance(StartupNextInstanceEventArgs e)
     {
-        ((ControlPanel)MainForm).RestorePanel();
+        if (!e.CommandLine.Contains("--tray")) ((ControlPanel)MainForm).RestorePanel();
         base.OnStartupNextInstance(e);
     }
 }
@@ -40,12 +43,12 @@ internal sealed class PanelApplication : WindowsFormsApplicationBase
 internal sealed partial class ControlPanel : Form
 {
     private const int Port = 8765;
-    private static readonly Color Paper = Color.FromArgb(245, 247, 251);
+    private static readonly Color Paper = Color.FromArgb(237, 244, 251);
     private static readonly Color Ink = Color.FromArgb(25, 36, 58);
     private static readonly Color Muted = Color.FromArgb(81, 95, 117);
     private static readonly Color Line = Color.FromArgb(224, 230, 239);
-    private static readonly Color Accent = Color.FromArgb(39, 78, 195);
-    private static readonly Color AccentSoft = Color.FromArgb(234, 240, 255);
+    private static readonly Color Accent = Color.FromArgb(7, 91, 181);
+    private static readonly Color AccentSoft = Color.FromArgb(223, 238, 252);
     private static readonly Color Online = Color.FromArgb(24, 103, 75);
     private static readonly Color OnlineSoft = Color.FromArgb(230, 245, 237);
     private static readonly Color Error = Color.FromArgb(149, 42, 45);
@@ -73,6 +76,7 @@ internal sealed partial class ControlPanel : Form
     private readonly Button copy;
     private readonly Button refreshPin;
     private readonly ComboBox adapters;
+    private readonly Label activeAdapter;
     private readonly Button toggle;
     private readonly Button launchDesktop;
     private readonly Button restartCodex;
@@ -91,7 +95,7 @@ internal sealed partial class ControlPanel : Form
     private bool pairingRefreshing;
     private bool serviceEnabled;
 
-    public ControlPanel(string project)
+    public ControlPanel(string project, bool startInTray)
     {
         this.project = project;
         runtime = Path.Combine(project, ".runtime");
@@ -101,11 +105,14 @@ internal sealed partial class ControlPanel : Form
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
-        AutoScaleMode = AutoScaleMode.None;
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.Dpi;
         BackColor = Paper;
+        DoubleBuffered = true;
+        Paint += PaintGlass;
         ForeColor = Ink;
         Font = new Font("Microsoft YaHei UI", 10F);
-        ClientSize = new Size(500, 524);
+        ClientSize = new Size(730, 490);
 
         var brandMark = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom };
         using (Stream mark = typeof(ControlPanel).Assembly.GetManifestResourceStream("CodexLink.Mark.png"))
@@ -113,82 +120,132 @@ internal sealed partial class ControlPanel : Form
         {
             brandMark.Image = new Bitmap(image);
         }
-        brandMark.SetBounds(24, 20, 38, 38);
+        brandMark.BackColor = Color.Transparent;
+        brandMark.SetBounds(22, 30, 30, 30);
         Controls.Add(brandMark);
+        Label title = AddLabel(this, "Codex Link", 60, 22, 138, 44);
+        title.Font = new Font("Segoe UI", 16F, FontStyle.Bold);
+        status = AddLabel(this, "正在检查", 22, 423, 132, 28);
+        status.Font = new Font(Font.FontFamily, 9F);
 
-        Label title = AddLabel(this, "Codex Link", 70, 18, 284, 43);
-        title.Font = new Font(Font.FontFamily, 22F, FontStyle.Bold);
-        status = AddLabel(this, "正在检查", 364, 26, 112, 26, ContentAlignment.MiddleCenter);
-        Round(status, 13);
-        var tabs = new TabControl { AccessibleName = "连接方式与设置" };
-        tabs.SetBounds(12, 68, 476, 444);
-        Controls.Add(tabs);
-        var lan = new TabPage("局域网") { BackColor = Paper };
-        tabs.TabPages.Add(lan);
-        new RemotePages(tabs, runtime);
-        AddLabel(lan, "手机和电脑连到同一局域网后，扫码打开。", 9, 5, 450, 27).ForeColor = Muted;
+        var shell = new Panel { BackColor = Color.FromArgb(248, 250, 253) };
+        shell.SetBounds(202, 10, 518, 470);
+        Round(shell, 21);
+        Controls.Add(shell);
+        Label heading = AddLabel(shell, "局域网", 23, 13, 454, 42);
+        heading.Font = new Font(Font.FontFamily, 20F, FontStyle.Bold);
 
-        Panel card = new Panel { BackColor = Color.White };
-        card.SetBounds(8, 38, 452, 216);
-        Round(card, 14);
+        var lan = new Panel();
+        var remote = new Panel();
+        var settings = new Panel();
+        new RemotePages(remote, settings, runtime);
+        Panel[] pages = { lan, remote, settings };
+        string[] names = { "局域网", "远程访问", "连接设置" };
+        string[] glyphs = { "\uE839", "\uE774", "\uE713" };
+        var nav = new RadioButton[pages.Length];
+        for (int i = 0; i < pages.Length; i++)
+        {
+            int index = i;
+            Panel page = pages[i];
+            page.SetBounds(24, 61, 470, 402);
+            page.Visible = false;
+            shell.Controls.Add(page);
+            var item = new RadioButton {
+                Text = names[i], AccessibleName = names[i], Appearance = Appearance.Button,
+                FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleLeft,
+                Padding = new Padding(43, 0, 0, 0), UseVisualStyleBackColor = false,
+                Font = new Font(Font.FontFamily, 10F), BackColor = Paper
+            };
+            item.FlatAppearance.BorderSize = 0;
+            item.FlatAppearance.CheckedBackColor = Color.White;
+            item.FlatAppearance.MouseOverBackColor = AccentSoft;
+            item.SetBounds(14, 100 + i * 49, 174, 41);
+            Round(item, 12);
+            var glyphFont = new Font("Segoe MDL2 Assets", 13F);
+            item.Paint += (sender, args) => TextRenderer.DrawText(args.Graphics, glyphs[index], glyphFont,
+                new Rectangle(5, 0, 39, item.Height), item.ForeColor,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            item.Disposed += (sender, args) => glyphFont.Dispose();
+            item.CheckedChanged += (sender, args) => {
+                page.Visible = item.Checked;
+                item.ForeColor = item.Checked ? Accent : Muted;
+                if (item.Checked) heading.Text = item.Text;
+            };
+            Controls.Add(item);
+            nav[i] = item;
+        }
+        nav[0].Checked = true;
+
+        var card = new Panel { BackColor = Color.White };
+        card.Paint += PaintPairingSurface;
+        card.SetBounds(0, 0, 470, 204);
+        Round(card, 18);
         lan.Controls.Add(card);
-        qr = new PictureBox { SizeMode = PictureBoxSizeMode.CenterImage, AccessibleName = "手机访问二维码" };
-        qr.SetBounds(12, 12, 192, 192);
+        qr = new PictureBox { SizeMode = PictureBoxSizeMode.CenterImage, BackColor = Color.White,
+            AccessibleName = "手机访问二维码" };
+        qr.SetBounds(4, 6, 192, 192);
+        Round(qr, 16);
         card.Controls.Add(qr);
-        placeholder = AddLabel(card, "启动后显示二维码", 12, 12, 192, 192, ContentAlignment.MiddleCenter);
+        placeholder = AddLabel(card, "启动后显示二维码", 17, 33, 164, 140, ContentAlignment.MiddleCenter);
+        placeholder.BackColor = Paper;
         placeholder.ForeColor = Muted;
+        Round(placeholder, 14);
         placeholder.BringToFront();
-        var divider = new Panel { BackColor = Line };
-        divider.SetBounds(215, 23, 1, 170);
-        card.Controls.Add(divider);
-        connection = AddLabel(card, "检测连接中", 232, 18, 141, 26, ContentAlignment.MiddleCenter);
-        connection.AccessibleName = "浏览器连接状态";
-        Round(connection, 13);
-        AddLabel(card, "网页配对码", 232, 58, 184, 19).ForeColor = Muted;
-        pin = AddLabel(card, "—", 229, 77, 204, 43);
-        pin.Font = new Font("Consolas", 26F, FontStyle.Bold);
+        var scanTitle = AddLabel(card, "扫码连接", 208, 17, 238, 32);
+        scanTitle.Font = new Font(Font.FontFamily, 14F, FontStyle.Bold);
+        AddLabel(card, "手机和电脑需连接同一局域网", 208, 52, 244, 21).ForeColor = Muted;
+        AddLabel(card, "网页配对码", 208, 91, 235, 19).ForeColor = Muted;
+        pin = AddLabel(card, "—", 205, 108, 253, 43);
+        pin.Font = new Font("Consolas", 23F, FontStyle.Bold);
         pin.AccessibleName = "网页配对码";
-
-        address = new LinkLabel {
-            Font = new Font("Consolas", 9.5F), LinkColor = Accent, ActiveLinkColor = Ink,
-            TextAlign = ContentAlignment.MiddleLeft, AccessibleName = "打开聊天网页",
-        };
-        address.SetBounds(232, 126, 208, 25);
-        address.LinkClicked += (sender, args) => OpenAddress();
-        card.Controls.Add(address);
-        copy = AddButton(card, "复制地址", 232, 160, 99, 34, CopySoft, Muted);
-        copy.Click += (sender, args) => CopyAddress();
-        refreshPin = AddButton(card, "刷新配对码", 340, 160, 99, 34, TealSoft, Teal);
+        refreshPin = AddButton(card, "刷新配对码", 206, 156, 104, 30, AccentSoft, Accent);
         refreshPin.Click += (sender, args) => RefreshPairingCode();
 
-        AddLabel(lan, "局域网网卡", 8, 264, 254, 19).ForeColor = Muted;
-        adapters = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "局域网网卡" };
-        adapters.SetBounds(8, 288, 272, 31);
-        lan.Controls.Add(adapters);
-        toggle = AddButton(lan, "启动服务", 300, 279, 160, 39, Online, Color.White);
+        var network = new Panel { BackColor = Color.White };
+        network.SetBounds(0, 214, 470, 78);
+        Round(network, 15);
+        lan.Controls.Add(network);
+        AddLabel(network, "局域网网卡", 15, 6, 84, 28).ForeColor = Muted;
+        adapters = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat,
+            AccessibleName = "局域网网卡", BackColor = Color.White };
+        adapters.SetBounds(107, 7, 225, 29);
+        network.Controls.Add(adapters);
+        activeAdapter = AddLabel(network, "", 107, 5, 226, 30);
+        activeAdapter.AutoEllipsis = true;
+        activeAdapter.Visible = false;
+        toggle = AddButton(network, "启动服务", 347, 7, 108, 29, Accent, Color.White);
         toggle.Click += (sender, args) => ToggleService();
-        desktopStatus = AddLabel(lan, "共享 Codex 未连接", 8, 334, 146, 25);
-        desktopStatus.ForeColor = Muted;
-        restartCodex = AddButton(lan, "重启 Codex", 159, 327, 128, 39, AmberSoft, Amber);
+
+        address = new LinkLabel {
+            Font = new Font("Consolas", 10F), LinkColor = Accent, ActiveLinkColor = Ink,
+            LinkBehavior = LinkBehavior.HoverUnderline, BackColor = Color.Transparent,
+            TextAlign = ContentAlignment.MiddleLeft, AccessibleName = "打开聊天网页",
+        };
+        AddLabel(network, "网页地址", 15, 42, 84, 28).ForeColor = Muted;
+        address.SetBounds(107, 42, 235, 28);
+        address.LinkClicked += (sender, args) => OpenAddress();
+        network.Controls.Add(address);
+        copy = AddButton(network, "复制地址", 347, 42, 108, 29, CopySoft, Muted);
+        copy.Click += (sender, args) => CopyAddress();
+
+        desktopStatus = AddLabel(lan, "共享 Codex 未连接", 3, 309, 168, 34);
+        restartCodex = AddButton(lan, "重启 Codex", 179, 310, 116, 34, CopySoft, Ink);
         restartCodex.AccessibleDescription = "重启服务并重新打开共享 Codex。请等任务结束后使用。";
         restartCodex.Click += (sender, args) => OpenSharedDesktop(true);
-        launchDesktop = AddButton(lan, "打开共享 Codex", 300, 327, 160, 39, AccentSoft, Accent);
+        launchDesktop = AddButton(lan, "打开共享 Codex", 304, 310, 166, 34, Accent, Color.White);
         launchDesktop.Click += (sender, args) => OpenSharedDesktop();
-        hint = AddLabel(lan, "", 8, 374, 452, 33);
+        hint = AddLabel(lan, "", 3, 348, 464, 44);
         hint.Font = new Font(Font.FontFamily, 9F);
+        connection = AddLabel(this, "检测连接中", 22, 451, 163, 22);
+        connection.Font = new Font(Font.FontFamily, 9F);
+        connection.AccessibleName = "浏览器连接状态";
 
         timer = new Timer { Interval = 750 };
         timer.Tick += (sender, args) => RefreshStatus();
-        Shown += (sender, args) =>
-        {
-            RefreshStatus();
-            RefreshAdapters(lastAddress);
-            RefreshStatus();
-            timer.Start();
-            WebSnapshot previous = ReadSnapshot<WebSnapshot>("web");
-            if (!serviceEnabled && File.Exists(Path.Combine(project,"runtime","node.exe")) &&
-                (previous == null || previous.enabled) && adapters.SelectedItem != null) ToggleService();
-            Activate();
+        if (startInTray) { ShowInTaskbar = false; WindowState = FormWindowState.Minimized; }
+        Shown += (sender, args) => {
+            StartPanel();
+            if (startInTray) { Hide(); ShowInTaskbar = true; timer.Stop(); }
         };
         var trayMenu = new ContextMenuStrip();
         var tray = new NotifyIcon { Icon = Icon, Text = "Codex Link", ContextMenuStrip = trayMenu, Visible = true };
@@ -215,6 +272,45 @@ internal sealed partial class ControlPanel : Form
         };
     }
 
+    private static void PaintGlass(object sender, PaintEventArgs e)
+    {
+        var bounds = ((Control)sender).ClientRectangle;
+        if (bounds.Width == 0 || bounds.Height == 0) return;
+        using (var wash = new LinearGradientBrush(bounds, Color.FromArgb(224, 238, 253),
+            Color.FromArgb(251, 251, 255), 45F))
+            e.Graphics.FillRectangle(wash, bounds);
+    }
+
+    private static void PaintPairingSurface(object sender, PaintEventArgs e)
+    {
+        var bounds = ((Panel)sender).ClientRectangle;
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using (var wash = new LinearGradientBrush(bounds, Color.FromArgb(218, 234, 252),
+            Color.FromArgb(250, 251, 255), 12F))
+            e.Graphics.FillRectangle(wash, bounds);
+        using (var fold = new GraphicsPath())
+        {
+            fold.AddBezier(bounds.Width / 2, bounds.Height, bounds.Width * 3 / 4, bounds.Height * 4 / 5,
+                bounds.Width * 4 / 5, bounds.Height / 3, bounds.Width, bounds.Height / 5);
+            fold.AddLine(bounds.Width, bounds.Height / 5, bounds.Width, bounds.Height);
+            fold.CloseFigure();
+            using (var highlight = new LinearGradientBrush(bounds, Color.FromArgb(110, 255, 255, 255),
+                Color.FromArgb(110, 191, 214, 247), 55F))
+                e.Graphics.FillPath(highlight, fold);
+        }
+    }
+
+    private void StartPanel()
+    {
+        RefreshStatus();
+        RefreshAdapters(lastAddress);
+        RefreshStatus();
+        timer.Start();
+        WebSnapshot previous = ReadSnapshot<WebSnapshot>("web");
+        if (!serviceEnabled && File.Exists(Path.Combine(project, "runtime", "node.exe")) &&
+            (previous == null || previous.enabled) && adapters.SelectedItem != null) ToggleService();
+    }
+
     internal void RestorePanel()
     {
         Show();
@@ -227,7 +323,7 @@ internal sealed partial class ControlPanel : Form
     private static Label AddLabel(Control parent, string text, int x, int y, int width, int height,
         ContentAlignment align = ContentAlignment.MiddleLeft)
     {
-        Label label = new Label { Text = text, TextAlign = align };
+        Label label = new Label { Text = text, TextAlign = align, BackColor = Color.Transparent };
         label.SetBounds(x, y, width, height);
         parent.Controls.Add(label);
         return label;
@@ -255,6 +351,13 @@ internal sealed partial class ControlPanel : Form
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (!Enabled)
+            {
+                e.Graphics.Clear(CopySoft);
+                TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, Muted,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                return;
+            }
             base.OnPaint(e);
             if (!Focused || !base.ShowFocusCues) return;
             using (var stroke = new Pen(ForeColor) { DashStyle = DashStyle.Dot })
@@ -436,7 +539,7 @@ internal sealed partial class ControlPanel : Form
         }
         connection.Text = running == null ? "未连接浏览器" :
             !online.HasValue ? "检测连接中" : online.Value == 0 ? "未连接浏览器" : online.Value + " 个浏览器在线";
-        connection.BackColor = online > 0 ? OnlineSoft : Paper;
+
         connection.ForeColor = online > 0 ? Online : Muted;
     }
 
@@ -471,14 +574,17 @@ internal sealed partial class ControlPanel : Form
         pin.Text = running != null && !String.IsNullOrEmpty(lastPin) ? lastPin : "—";
         copy.Enabled = running != null;
         address.Enabled = running != null;
-        adapters.Enabled = !serviceEnabled && action == null;
+        adapters.Visible = !serviceEnabled;
+        adapters.Enabled = action == null;
+        activeAdapter.Visible = serviceEnabled;
+        activeAdapter.Text = Convert.ToString(adapters.SelectedItem);
         toggle.Enabled = action == null && (serviceEnabled || adapters.SelectedItem != null);
         toggle.Text = serviceEnabled ? "停止服务" : "启动服务";
         status.Text = action == "restart" ? "正在重启" : action == "start" ? "正在启动" : action == "stop" ? "正在停止" :
             running != null ? "运行中" : serviceEnabled ? "正在恢复" : "服务已停止";
-        status.BackColor = running != null ? OnlineSoft : Color.White;
+        status.Text = "●  " + status.Text;
         status.ForeColor = running != null ? Online : Muted;
-        toggle.BackColor = serviceEnabled ? StopSoft : Online;
+        toggle.BackColor = serviceEnabled ? StopSoft : Accent;
         toggle.ForeColor = serviceEnabled ? Error : Color.White;
         RefreshConnectionStatus(running);
         DesktopSnapshot desktop = ReadDesktop();

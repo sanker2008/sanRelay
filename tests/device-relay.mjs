@@ -4,7 +4,8 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFile, rm, readdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { runtimeFile, serviceSocket } from '../lib/service-control.mjs';
+import { runtimeFile, serviceSocket, writeState } from '../lib/service-control.mjs';
+import { desktopControl } from '../lib/desktop-control.mjs';
 import { startDevice } from '../lib/device.mjs';
 
 const ids = [0, 1].map(() => randomBytes(8).toString('hex'));
@@ -30,8 +31,9 @@ async function makeDevice(id) {
   });
   const socketPath = serviceSocket(id);
   await new Promise((resolve) => local.listen(socketPath, resolve));
-  const start = () =>
-    startDevice({ port: id, host: '127.0.0.1:8765', socketPath, gatewayToken: 'test', origin });
+  let launches = 0;
+  const start = () => startDevice({ port: id, host: '127.0.0.1:8765', socketPath, gatewayToken: 'test',
+    origin, control: desktopControl(id, '127.0.0.1', () => launches++) });
   const d = { id, local, stop: start() };
   devices.push(d);
   async function manager(path = '/status') {
@@ -65,9 +67,23 @@ async function makeDevice(id) {
   assert.equal((await claim()).status, 403);
   const get = (path, other = cookie) => fetch(new URL(path, base), { headers: { cookie: other } });
   assert.equal((await get('api/threads')).status, 401);
+  const command = action => fetch(new URL('api/desktop/' + action, base), {
+    method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' }, body: '{}',
+  });
+  assert.equal((await command('restart')).status, 401);
   const { code } = await response.json();
   const approved = await manager('/approve/' + code);
   assert.equal((await (await get('api/threads')).json()).id, id);
+  for (const action of ['start', 'restart']) {
+    const [one, two] = await Promise.all([command(action), command(action)]);
+    assert.equal(one.status, 202);
+    const job = await one.json();
+    assert.equal(job.action, action);
+    assert.equal((await two.json()).id, job.id);
+    writeState(runtimeFile('desktop-result', id), { id: job.id, code: action === 'start' ? 0 : 25 });
+    assert.equal((await (await get('api/desktop')).json()).state, action === 'start' ? 'done' : 'error');
+  }
+  assert.equal(launches, 2);
   Object.assign(d, { manager, get, cookie, phone: approved.phones[0].id, start });
   return d;
 }
