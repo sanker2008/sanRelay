@@ -1,3 +1,5 @@
+import { messageMarkdown } from './message-markdown.mjs';
+
 const $ = (id) => document.getElementById(id);
 // WebKit exposes a separate pinch gesture on touch devices.
 for (const type of ['gesturestart', 'gesturechange']) {
@@ -54,6 +56,7 @@ $('message').addEventListener('input', () => {
 });
 let sequence = 0;
 let presenceTimer;
+let computerName = '';
 let projectLoad = 0;
 let modelLoad = 0;
 const thumbnailObserver = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries) => {
@@ -92,6 +95,16 @@ function element(tag, className, text) {
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.classList.add('icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(svg.namespaceURI, 'use');
+  use.setAttribute('href', './icons.svg#' + name);
+  svg.append(use);
+  return svg;
 }
 
 function folderName(path) {
@@ -133,7 +146,9 @@ function renderList() {
     if (thread.status === 'active') {
       sub.append(element('span', 'thread-running', '执行中'));
     }
-    button.append(title, sub);
+    const arrow = icon('chevron-right');
+    arrow.classList.add('thread-chevron');
+    button.append(title, sub, arrow);
     return button;
   });
   $('threads').replaceChildren(...(rows.length ? rows
@@ -164,6 +179,7 @@ async function refreshList(background = false) {
 }
 
 function showGate() {
+  setComputerName('');
   if (location.pathname.startsWith('/link/')) {
     const form = $('pair-form');
     form.querySelector('p').textContent = '请在电脑控制面板打开远程访问，生成二维码并用这部手机扫码。';
@@ -184,9 +200,26 @@ function showApp() {
   if (history.state?.codexThread && !state.selected) restoreThread();
 }
 
+function updateChatLocation() {
+  $('cwd').textContent = [computerName, state.selected?.cwd].filter(Boolean).join(' · ');
+}
+
+function setComputerName(name) {
+  computerName = name;
+  $('connected-computer').textContent = name || 'Codex Link';
+  $('connected-computer').title = name;
+  $('desktop-computer-heading').textContent = name ? '电脑上的 Codex · ' + name : '电脑上的 Codex';
+  document.title = name ? name + ' · Codex Link' : 'Codex Link';
+  updateChatLocation();
+}
+
 function heartbeat() {
   if (document.hidden || $('app').hidden) return;
-  void api('/api/presence', { viewId, sequence: ++sequence, online: true }).catch(() => {});
+  const sent = ++sequence;
+  void api('/api/presence', { viewId, sequence: sent, online: true }).then(({ computerName: name }) => {
+    if (!$('app').hidden && sent === sequence && typeof name === 'string' && name !== computerName)
+      setComputerName(name);
+  }).catch(() => {});
 }
 
 function startPresence() {
@@ -198,7 +231,7 @@ function startPresence() {
 function renderChat(scrollDown = false) {
   if (!state.selected) return;
   $('title').textContent = state.selected.title;
-  $('cwd').textContent = state.selected.cwd ?? '';
+  updateChatLocation();
   const model = modelChoices.get(state.selected.id)?.name ?? state.selected.model;
   const modelButton = $('choose-model');
   modelButton.textContent = model || '模型';
@@ -218,9 +251,13 @@ function renderChat(scrollDown = false) {
   $('run-status').classList.toggle('working', busy);
   $('composer').hidden = state.archived;
   $('archived-note').hidden = !state.archived;
-  $('send').textContent = state.sending ? '发送中' : canSteer ? '补充' : '发送';
-  $('send').setAttribute('aria-label', $('send').textContent);
-  $('send').classList.toggle('send-arrow', !state.sending && !canSteer);
+  const sendLabel = state.sending ? '发送中' : canSteer ? '补充' : '发送';
+  const showSendIcon = !state.sending && !canSteer;
+  $('send-label').textContent = sendLabel;
+  $('send-label').hidden = showSendIcon;
+  $('send-icon').toggleAttribute('hidden', !showSendIcon);
+  $('send').setAttribute('aria-label', sendLabel);
+  $('send').classList.toggle('send-arrow', showSendIcon);
   $('send').disabled = state.chatLoading || state.sending || state.stopping || state.readingImages || (busy && !canSteer);
   $('attach-image').disabled = state.chatLoading || state.sending || state.readingImages || state.attachments.length >= 3;
   $('message').placeholder = canSteer ? '补充本轮指令' : '发送消息给 Codex';
@@ -294,7 +331,7 @@ function openOriginal(src, alt) {
 }
 
 function messageImage(src, alt = '消息图片') {
-  const stored = /^\/api\/images\/[a-f0-9]{64}\.(jpeg|png|webp)$/.test(src);
+  const stored = /^\/api\/images\/[a-f0-9]{64}\.(jpeg|png|webp|gif)$/.test(src);
   if (!stored && src !== '/codex-link.png' && !/^data:image\/(jpeg|png|webp);base64,/.test(src)) {
     return element('span', '', alt);
   }
@@ -313,7 +350,10 @@ function messageImage(src, alt = '消息图片') {
     label.hidden = true;
   }, { once: true });
   button.append(label, image);
-  button.addEventListener('click', () => openOriginal(src, alt));
+  button.addEventListener('click', (event) => {
+    event.preventDefault();
+    openOriginal(src, alt);
+  });
   return button;
 }
 
@@ -321,7 +361,13 @@ function renderMarkdown(content, text, imageSources) {
   const apply = () => {
     const template = document.createElement('template');
     template.innerHTML = markdown.render(text);
-    for (const image of template.content.querySelectorAll('img')) {
+    const images = template.content.querySelectorAll('img');
+    for (const link of template.content.querySelectorAll('a[href]')) {
+      const href = link.getAttribute('href');
+      if (imageSources && Object.hasOwn(imageSources, href) && !link.querySelector('img'))
+        link.replaceWith(messageImage(imageSources[href], link.textContent || '消息图片'));
+    }
+    for (const image of images) {
       const source = image.getAttribute('src');
       const reference = imageSources && Object.hasOwn(imageSources, source) ? imageSources[source] : source;
       image.replaceWith(messageImage(reference, image.alt || '消息图片'));
@@ -337,7 +383,7 @@ function renderMarkdown(content, text, imageSources) {
   content.textContent = text;
   content.classList.add('plain-message');
   markdownRequest ??= import('./markdown-it.mjs')
-    .then(({ default: markdownit }) => { markdown = markdownit({ html: false, linkify: true, breaks: true }); })
+    .then(({ default: markdownit }) => { markdown = messageMarkdown(markdownit); })
     .catch(() => { markdownRequest = undefined; });
   void markdownRequest.then(() => { if (markdown && content.isConnected) apply(); });
 }
@@ -378,9 +424,10 @@ function renderAttachments() {
     const image = element('img');
     image.src = attachment.url;
     image.alt = attachment.name;
-    const remove = element('button', 'attachment-remove', '×');
+    const remove = element('button', 'attachment-remove icon-button');
     remove.type = 'button';
     remove.setAttribute('aria-label', '移除图片');
+    remove.append(icon('x'));
     remove.addEventListener('click', () => {
       state.attachments = state.attachments.filter((item) => item !== attachment);
       renderAttachments();
@@ -683,13 +730,33 @@ recentLimit.addEventListener('change', () => {
   try { localStorage.setItem(recentLimitPreference, recentLimit.value); } catch {}
   void refreshList().catch(() => {});
 });
-$('refresh').addEventListener('click', () => {
-  void refreshList().catch(() => {});
+let refreshFeedbackTimer;
+$('refresh').addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  if (button.disabled) return;
+  const feedback = $('refresh-status');
+  clearTimeout(refreshFeedbackTimer);
+  button.disabled = true;
+  feedback.textContent = '正在刷新…';
+
+  const selection = state.selection;
+  const list = refreshList();
+  const sequence = state.refreshing;
+  let chat;
   if (state.selected && !state.chatLoading) {
-    void readLatest(state.selected.id, state.selection, true).catch((error) => {
-      $('chat-error').textContent = error.message;
-    });
+    $('chat-error').textContent = '';
+    chat = readLatest(state.selected.id, selection, true);
   }
+  const [listResult, chatResult] = await Promise.allSettled([list, chat]);
+  button.disabled = false;
+  if (sequence !== state.refreshing || $('app').hidden) {
+    feedback.textContent = '';
+    return;
+  }
+  const chatFailed = chatResult.status === 'rejected' && selection === state.selection;
+  if (chatFailed) $('chat-error').textContent = chatResult.reason.message;
+  feedback.textContent = listResult.status === 'rejected' || chatFailed ? '刷新失败' : '已刷新';
+  refreshFeedbackTimer = setTimeout(() => { feedback.textContent = ''; }, 2500);
 });
 
 function updateWorkspaceOptions() {
@@ -783,7 +850,9 @@ $('model-form').addEventListener('submit', (event) => {
 });
 
 $('actions').addEventListener('click', () => {
+  if (!state.selected) return;
   $('name').value = state.selected.title.slice(0, 160);
+  $('manage-project-path').textContent = state.selected.cwd || '未记录';
   $('archive-action').textContent = state.archived ? '恢复' : '归档';
   $('manage-error').textContent = '';
   $('manage-dialog').showModal();
@@ -1002,7 +1071,12 @@ $('desktop-restart').addEventListener('click', () => {
 });
 $('desktop-confirm').addEventListener('click', () => void checkDesktop('restart'));
 
-if (location.pathname.startsWith('/link/')) showGate();
+if (location.pathname.startsWith('/link/')) {
+  showGate();
+  if (window.isSecureContext && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(error => console.warn('远程应用注册失败', error));
+  }
+}
 void api('/api/desktop').catch(error => {
   if (error.status === 404) return refreshList();
   throw error;

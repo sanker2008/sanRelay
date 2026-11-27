@@ -8,7 +8,7 @@ import { gzip } from 'node:zlib';
 import { Access, acceptsGzip, selectListener, setWebHeaders } from './lib/access.mjs';
 import { Codex, RpcError } from './lib/codex.mjs';
 import { Conversations, HttpError, publicError, recentLimits } from './lib/conversations.mjs';
-import { Presence } from './lib/presence.mjs';
+import { Presence, computerDisplayName } from './lib/presence.mjs';
 import { ImageStore, imageCount, imageRequestLimit } from './lib/images.mjs';
 import { runtimeFile, serviceSocket, writeState } from './lib/service-control.mjs';
 import { WebService } from './lib/web-service.mjs';
@@ -250,7 +250,7 @@ async function handle(req, res) {
       throw new HttpError(400, '连接状态无效。');
     }
     presence?.touch(session.token, viewId, sequence, online);
-    return json(res, 200, { ok: true });
+    return json(res, 200, online ? { ok: true, computerName: await computerDisplayName() } : { ok: true });
   }
 
   if (path === '/api/events' && req.method === 'GET') {

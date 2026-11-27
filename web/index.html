@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#f5f7fb">
   <title>Codex Link</title>
   <link rel="icon" href="./codex-link.png" type="image/png">
+  <script src="./theme.js"></script>
   <link rel="stylesheet" href="./styles.css">
   <script src="./app.js" type="module"></script>
 </head>
@@ -25,9 +26,9 @@
   <main id="app" class="app" data-view="list" hidden>
     <aside class="sidebar">
       <header class="sidebar-head">
-        <h1 class="brand"><img class="mark" src="./codex-link.png" alt=""><span>Codex Link</span></h1>
-        <button id="desktop-controls" class="quiet settings-button" type="button" aria-label="设置" title="设置" aria-haspopup="dialog" aria-controls="desktop-dialog"><span aria-hidden="true">⚙︎</span></button>
-        <button id="new" type="button" class="primary" aria-label="新会话"><span aria-hidden="true">＋</span><span class="new-label"> 新会话</span></button>
+        <h1 class="brand"><img class="mark" src="./codex-link.png" alt=""><span id="connected-computer">Codex Link</span></h1>
+        <button id="desktop-controls" class="quiet settings-button icon-button" type="button" aria-label="设置" title="设置" aria-haspopup="dialog" aria-controls="desktop-dialog"><svg class="icon" aria-hidden="true"><use href="./icons.svg#settings"/></svg></button>
+        <button id="new" type="button" class="primary icon-button" aria-label="新会话"><svg class="icon" aria-hidden="true"><use href="./icons.svg#plus"/></svg><span class="new-label">新会话</span></button>
       </header>
       <div class="list-tools">
         <div class="tabs" aria-label="会话列表">
@@ -40,7 +41,10 @@
           <option value="50">50 条</option>
           <option value="100">100 条</option>
         </select>
-        <button id="refresh" class="quiet" type="button" aria-label="刷新列表" title="刷新列表">↻</button>
+        <div class="refresh-control">
+          <button id="refresh" class="quiet icon-button" type="button" aria-label="刷新列表" title="刷新列表"><svg class="icon" aria-hidden="true"><use href="./icons.svg#refresh"/></svg></button>
+          <span id="refresh-status" role="status"></span>
+        </div>
       </div>
       <nav id="threads" class="threads" aria-label="Codex 会话"></nav>
       <p id="list-error" class="error sidebar-error" role="alert"></p>
@@ -54,14 +58,14 @@
       </div>
       <div id="conversation" class="conversation" hidden>
         <header class="chat-head">
-          <button id="back" class="quiet back" type="button" aria-label="返回会话列表">‹</button>
+          <button id="back" class="quiet back icon-button" type="button" aria-label="返回会话列表"><svg class="icon" aria-hidden="true"><use href="./icons.svg#chevron-left"/></svg></button>
           <img class="mark chat-mark" src="./codex-link.png" alt="">
           <div class="chat-title">
             <h2 id="title"></h2>
             <p id="cwd"></p>
           </div>
           <button id="choose-model" class="secondary chat-model" type="button" aria-haspopup="dialog">模型</button>
-          <button id="actions" class="quiet" type="button" aria-label="会话管理" title="会话管理">···</button>
+          <button id="actions" class="quiet icon-button" type="button" aria-label="会话管理" title="会话管理" aria-haspopup="dialog" aria-controls="manage-dialog"><svg class="icon" aria-hidden="true"><use href="./icons.svg#dots"/></svg></button>
         </header>
         <div id="transcript" class="transcript" tabindex="0" aria-label="对话记录">
           <button id="older" type="button" class="secondary older" hidden>加载更早消息</button>
@@ -78,9 +82,9 @@
               <input id="image-picker" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
               <div id="attachment-preview" class="attachment-preview" hidden></div>
               <div class="composer-row">
-                <button id="attach-image" class="secondary" type="button" aria-label="添加图片">＋</button>
+                <button id="attach-image" class="secondary icon-button" type="button" aria-label="添加图片" title="添加图片"><svg class="icon" aria-hidden="true"><use href="./icons.svg#photo-plus"/></svg></button>
                 <textarea id="message" aria-label="消息" placeholder="发送消息给 Codex" maxlength="16000" rows="2"></textarea>
-                <button id="send" class="primary" type="submit">发送</button>
+                <button id="send" class="primary icon-button" type="submit" aria-label="发送"><svg id="send-icon" class="icon" aria-hidden="true"><use href="./icons.svg#arrow-up"/></svg><span id="send-label" hidden>发送</span></button>
               </div>
             </form>
             <p id="archived-note" class="status" hidden>恢复这条会话后可继续对话。</p>
@@ -93,7 +97,7 @@
   <dialog id="image-dialog" aria-label="原图">
     <div class="image-viewer-head">
       <strong>原图</strong>
-      <button class="quiet" type="button" aria-label="关闭原图" data-close>×</button>
+      <button class="quiet icon-button" type="button" aria-label="关闭原图" data-close><svg class="icon" aria-hidden="true"><use href="./icons.svg#x"/></svg></button>
     </div>
     <p id="image-viewer-status" class="status" role="status"></p>
     <div id="image-viewer-body"></div>
@@ -127,7 +131,16 @@
   </dialog>
   <dialog id="desktop-dialog" aria-labelledby="desktop-heading">
     <form method="dialog">
-      <h2 id="desktop-heading">电脑上的 Codex</h2>
+      <h2 id="desktop-heading">设置</h2>
+      <div class="appearance-setting">
+        <label for="appearance">外观</label>
+        <select id="appearance">
+          <option value="system">跟随系统</option>
+          <option value="light">浅色</option>
+          <option value="dark">深色</option>
+        </select>
+      </div>
+      <h3 class="desktop-section" id="desktop-computer-heading">电脑上的 Codex</h3>
       <p id="desktop-status" role="status" aria-live="polite"></p>
       <button id="desktop-start" class="secondary" type="button">启动 Codex</button>
       <button id="desktop-restart" class="secondary" type="button">重启 Codex…</button>
@@ -137,12 +150,18 @@
   </dialog>
   <dialog id="manage-dialog" aria-labelledby="manage-heading">
     <form id="manage-form">
-      <h2 id="manage-heading" tabindex="-1" autofocus>会话管理</h2>
+      <header class="manage-header">
+        <h2 id="manage-heading" tabindex="-1" autofocus>会话管理</h2>
+        <button id="archive-action" class="secondary" type="button">归档</button>
+      </header>
       <label for="name">会话标题</label>
       <input id="name" maxlength="160" required>
+      <dl class="manage-project">
+        <dt>项目路径</dt>
+        <dd id="manage-project-path"></dd>
+      </dl>
       <p id="manage-error" class="error" role="alert"></p>
       <div class="dialog-buttons">
-        <button id="archive-action" class="secondary" type="button">归档</button>
         <button class="secondary" type="button" data-close>取消</button>
         <button class="primary" type="submit">保存标题</button>
       </div>

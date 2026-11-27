@@ -19,8 +19,15 @@ const assets = new Map();
 for (const [name, file, type] of [
   ['', 'web/index.html', 'text/html'],
   ['app.js', 'web/app.js', 'text/javascript'],
+  ['theme.js', 'web/theme.js', 'text/javascript'],
+  ['message-markdown.mjs', 'web/message-markdown.mjs', 'text/javascript'],
   ['styles.css', 'web/styles.css', 'text/css'],
+  ['icons.svg', 'web/icons.svg', 'image/svg+xml'],
   ['codex-link.png', 'web/codex-link.png', 'image/png'],
+  ['manifest.webmanifest', 'relay/manifest.webmanifest', 'application/manifest+json'],
+  ['sw.js', 'relay/sw.js', 'text/javascript'],
+  ['pwa-192.png', 'relay/pwa-192.png', 'image/png'],
+  ['pwa-512.png', 'relay/pwa-512.png', 'image/png'],
   [
     'markdown-it.mjs',
     'node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs',
@@ -28,8 +35,17 @@ for (const [name, file, type] of [
   ],
   ['pair', 'relay/pair.html', 'text/html'],
   ['pair.js', 'relay/pair.js', 'text/javascript'],
-])
-  assets.set(name, [await readFile(new URL('../' + file, import.meta.url)), type]);
+]) {
+  let data = await readFile(new URL('../' + file, import.meta.url));
+  if (name === '') {
+    data = data.toString('utf8').replace('</head>', [
+      '  <link rel="manifest" href="./manifest.webmanifest">',
+      '  <link rel="apple-touch-icon" href="./pwa-192.png">',
+      '</head>',
+    ].join('\n'));
+  }
+  assets.set(name, [data, type]);
+}
 const wsServer = new WebSocketServer({
   noServer: true,
   maxPayload: 256 * 1024,
@@ -51,7 +67,7 @@ const server = createServer({ requestTimeout: 30000 }, async (req, res) => {
       return res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' }).end(file);
     }
     const claim = path === 'claim' && req.method === 'POST';
-    if (!claim && (!/^api\/[a-z0-9/-]+(?:\.(?:jpeg|png|webp))?$/.test(path) || path === 'api/pair'))
+    if (!claim && (!/^api\/[a-z0-9/-]+(?:\.(?:jpeg|png|webp|gif))?$/.test(path) || path === 'api/pair'))
       return fail(res, 404, '地址无效');
     if (
       !['POST', 'GET'].includes(req.method) ||
@@ -145,7 +161,7 @@ server.on('upgrade', (req, socket, head) => {
           const allowed =
             type === 'application/json' ||
             (path === 'api/events' && type === 'text/event-stream') ||
-            (path.startsWith('api/images/') && ['image/jpeg', 'image/png', 'image/webp'].includes(type));
+            (path.startsWith('api/images/') && ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(type));
           if (
             !allowed ||
             !Number.isInteger(msg.status) ||
