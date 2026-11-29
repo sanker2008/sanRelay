@@ -151,6 +151,7 @@ internal sealed partial class ControlPanel : Form
             page.Visible = false;
             shell.Controls.Add(page);
             var item = new RadioButton {
+                Cursor = Cursors.Hand,
                 Text = names[i], AccessibleName = names[i], Appearance = Appearance.Button,
                 FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleLeft,
                 Padding = new Padding(43, 0, 0, 0), UseVisualStyleBackColor = false,
@@ -333,6 +334,7 @@ internal sealed partial class ControlPanel : Form
         Color background, Color foreground)
     {
         Button button = new PanelButton {
+            Cursor = Cursors.Hand,
             Text = text, FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false,
             BackColor = background, ForeColor = foreground,
         };

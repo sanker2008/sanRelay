@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Text;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -39,6 +40,7 @@ internal sealed partial class ControlPanel
         private sealed class Settings
         {
             public string relayOrigin { get; set; }
+            public bool relayDisabled { get; set; }
             public string codexExe { get; set; }
         }
 
@@ -227,7 +229,7 @@ internal sealed partial class ControlPanel
             status.Text = state == null ? "远程服务暂不可用" : !enabled ? "远程访问已关闭" :
                 online ? "中继已连接" : "正在连接中继…";
             status.ForeColor = online ? Online : Muted;
-            statusHint.Text = state == null ? "请启动服务或检查连接设置。" :
+            statusHint.Text = state == null ? "请在「连接设置」填写中继地址并启动网页服务。" :
                 online ? "已配对手机可从公网连接。" : !enabled ? "关闭期间保留已配对的手机。" : "连接成功后即可配对手机。";
             toggle.Text = enabled ? "关闭远程访问" : "开启远程访问";
             toggle.BackColor = enabled ? StopSoft : Online;
@@ -306,14 +308,49 @@ internal sealed partial class ControlPanel
             return field;
         }
 
+        private static Uri ParseRelayAddress(string address)
+        {
+            Uri uri;
+            if (!Uri.TryCreate(address, UriKind.Absolute, out uri) || uri.Scheme != "https" ||
+                String.IsNullOrEmpty(uri.Host) || uri.UserInfo.Length != 0 || uri.AbsolutePath != "/" ||
+                uri.Query.Length != 0 || uri.Fragment.Length != 0)
+                throw new ArgumentException("请输入 HTTPS 中继根地址。");
+            return uri;
+        }
+
+        private static async Task TestRelayConnection(Uri origin)
+        {
+            using (var handler = new HttpClientHandler {
+                AllowAutoRedirect = false, UseCookies = false,
+                SslProtocols = System.Security.Authentication.SslProtocols.Tls12
+            })
+            using (var client = new HttpClient(handler))
+            {
+                client.Timeout = TimeSpan.FromSeconds(8);
+                client.MaxResponseContentBufferSize = 32768;
+                var probe = new Uri(origin, "/link/00000000000000000000000000000000/pair");
+                using (var response = await client.GetAsync(probe).ConfigureAwait(false))
+                {
+                    if (response.StatusCode != HttpStatusCode.OK)
+                        throw new InvalidOperationException("中继入口返回 HTTP " + (int)response.StatusCode + "，请检查地址和反向代理。");
+                    string page = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    if (!page.Contains("Codex Link") || !page.Contains("./pair.js"))
+                        throw new InvalidOperationException("地址可达，但未识别到 Codex Link 配对页。");
+                }
+            }
+        }
+
         private void BuildSettings(Panel config)
         {
             const string instructions = "修改中继后需重启网页服务。修改 Codex 路径后需重启共享后端。";
             string file = Path.Combine(runtime, "settings.json");
-            Panel surface = AddRemoteCard(config, 0, 353);
+            Panel surface = AddRemoteCard(config, 0, 385);
             AddSectionTitle(surface, "服务配置", 16, 10, 402);
-            AddLabel(surface, "中继地址（留空使用安装包默认地址）", 16, 48, 400, 26);
-            var relay = AddPathField(surface, "中继地址", 16, 80, 435);
+            const string relayCaption = "中继地址（留空并保存可停用中继）";
+            Label relayLabel = AddLabel(surface, relayCaption, 16, 48, 435, 26);
+            Color relayLabelColor = relayLabel.ForeColor;
+            var relay = AddPathField(surface, "中继地址", 16, 80, 318);
+            Button test = AddButton(surface, "测试连接", 346, 80, 105, 34, CopySoft, Muted);
 
             AddLabel(surface, "Codex 程序（留空自动检测）", 16, 124, 400, 26);
             var exe = AddPathField(surface, "Codex 程序路径", 16, 155, 338);
@@ -327,6 +364,7 @@ internal sealed partial class ControlPanel
             Label note = AddLabel(surface, instructions, 16, 239, 435, 48);
             note.ForeColor = Muted;
             var startup = new CheckBox {
+                Cursor = Cursors.Hand,
                 Text = "登录 Windows 后自动启动 Codex Link（托盘）", AutoCheck = false,
                 ForeColor = Ink, BackColor = Color.Transparent
             };
@@ -375,14 +413,49 @@ internal sealed partial class ControlPanel
             install.LinkClicked += (sender, args) =>
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://openai.com/codex/") { UseShellExecute = true });
 
+            const string projectUrl = "https://github.com/sanker2008/Codex-Link";
+            var project = new Button {
+                Text = "By San", AccessibleName = "By San，打开 GitHub 项目",
+                TextImageRelation = TextImageRelation.ImageBeforeText, ForeColor = Muted,
+                FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand,
+                UseVisualStyleBackColor = false, BackColor = surface.BackColor
+            };
+            project.FlatAppearance.BorderSize = 0;
+            project.FlatAppearance.MouseOverBackColor = surface.BackColor;
+            project.FlatAppearance.MouseDownBackColor = surface.BackColor;
+            using (var stream = typeof(ControlPanel).Assembly.GetManifestResourceStream("GitHub.Mark.png"))
+            using (var mark = Image.FromStream(stream))
+            {
+                var icon = new Bitmap(mark.Width + 6, mark.Height);
+                using (var graphics = Graphics.FromImage(icon))
+                    graphics.DrawImageUnscaled(mark, 0, 0);
+                project.Image = icon;
+            }
+            surface.Controls.Add(project);
+            var normalFont = project.Font;
+            var hoverFont = new Font(normalFont, normalFont.Style | FontStyle.Underline);
+            project.MouseEnter += (sender, args) => project.Font = hoverFont;
+            project.MouseLeave += (sender, args) => project.Font = normalFont;
+            var projectTip = new ToolTip();
+            projectTip.SetToolTip(project, "在 GitHub 上查看 Codex Link");
+            project.Disposed += (sender, args) => {
+                projectTip.Dispose();
+                hoverFont.Dispose();
+                project.Image.Dispose();
+            };
+            project.SetBounds(16, 340, 100, 32);
+            project.Click += (sender, args) =>
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(projectUrl) { UseShellExecute = true });
+
             try
             {
-                if (File.Exists(file))
-                {
-                    var settings = json.Deserialize<Settings>(ReadSharedFile(file));
-                    relay.Text = settings.relayOrigin;
-                    exe.Text = settings.codexExe;
-                }
+                var settings = File.Exists(file) ? json.Deserialize<Settings>(ReadSharedFile(file)) : new Settings();
+                exe.Text = settings.codexExe;
+                string origin = settings.relayOrigin;
+                string distribution = Path.Combine(Path.GetDirectoryName(runtime), "distribution.json");
+                if (!settings.relayDisabled && String.IsNullOrEmpty(origin) && File.Exists(distribution))
+                    origin = json.Deserialize<Settings>(ReadSharedFile(distribution)).relayOrigin;
+                relay.Text = settings.relayDisabled ? "" : origin;
             }
             catch
             {
@@ -390,21 +463,47 @@ internal sealed partial class ControlPanel
                 note.Text = "无法读取连接设置。请检查后重新保存。";
             }
 
+            test.Click += async (sender, args) =>
+            {
+                test.Enabled = save.Enabled = relay.Enabled = false;
+                test.Text = "测试中…";
+                test.ForeColor = Muted;
+                relayLabel.ForeColor = relayLabelColor;
+                relayLabel.Text = relayCaption;
+                try
+                {
+                    await TestRelayConnection(ParseRelayAddress(relay.Text.Trim()));
+                    test.ForeColor = Online;
+                    test.Text = "中继可达";
+                }
+                catch (Exception err)
+                {
+                    test.ForeColor = Error;
+                    test.Text = "测试失败";
+                    relayLabel.ForeColor = Error;
+                    relayLabel.Text = err is TaskCanceledException ? "测试超时，请检查网络和中继服务。" :
+                        err is HttpRequestException ? "连接失败，请检查域名、HTTPS 证书和网络。" : err.Message;
+                }
+                finally { test.Enabled = save.Enabled = relay.Enabled = true; }
+            };
+            relay.TextChanged += (sender, args) => {
+                test.Text = "测试连接";
+                test.ForeColor = Muted;
+                relayLabel.Text = relayCaption;
+                relayLabel.ForeColor = relayLabelColor;
+            };
             save.Click += (sender, args) =>
             {
                 try
                 {
-                    Uri uri = null;
                     string address = relay.Text.Trim(), path = exe.Text.Trim();
-                    if (address.Length > 0 && (!Uri.TryCreate(address, UriKind.Absolute, out uri) ||
-                        uri.Scheme != "https" || uri.UserInfo.Length != 0 || uri.AbsolutePath != "/" ||
-                        uri.Query.Length != 0 || uri.Fragment.Length != 0))
-                        throw new ArgumentException("请输入 HTTPS 中继根地址。");
+                    Uri uri = address.Length == 0 ? null : ParseRelayAddress(address);
                     if (path.Length > 0 && (!File.Exists(path) || !Path.GetFileName(path).Equals("codex.exe", StringComparison.OrdinalIgnoreCase)))
                         throw new ArgumentException("请选择有效的 codex.exe。");
                     Directory.CreateDirectory(runtime);
                     string temp = file + "." + Guid.NewGuid();
                     File.WriteAllText(temp, json.Serialize(new Settings {
+                        relayDisabled = uri == null,
                         relayOrigin = uri == null ? "" : uri.GetLeftPart(UriPartial.Authority),
                         codexExe = path,
                     }), new UTF8Encoding(false));

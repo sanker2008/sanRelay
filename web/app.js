@@ -59,6 +59,80 @@ let presenceTimer;
 let computerName = '';
 let projectLoad = 0;
 let modelLoad = 0;
+const imageCacheLimit = 32 * 1024 * 1024;
+const cachedImages = new Map();
+const pendingImages = new Map();
+let cachedImageBytes = 0;
+let imageRequests = new AbortController();
+
+function clearImageCache() {
+  imageRequests.abort();
+  imageRequests = new AbortController();
+  pendingImages.clear();
+  cachedImages.clear();
+  cachedImageBytes = 0;
+}
+
+async function downloadImage(src, signal) {
+  const response = await fetch(src, { signal });
+  if (!response.ok) throw new Error('Image request failed: ' + response.status);
+  const blob = await response.blob();
+  if (!blob.size || !/^image\/(jpeg|png|gif|webp)$/i.test(blob.type)) throw new Error('Invalid image response');
+  const data = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  // Budget for the encoded string, including browsers using two bytes per character.
+  const bytes = data.length * 2;
+  if (!signal.aborted && bytes <= imageCacheLimit) {
+    while (cachedImageBytes + bytes > imageCacheLimit || cachedImages.size >= 256) {
+      const oldest = cachedImages.keys().next().value;
+      cachedImageBytes -= cachedImages.get(oldest).length * 2;
+      cachedImages.delete(oldest);
+    }
+    cachedImages.set(src, data);
+    cachedImageBytes += bytes;
+  }
+  return data;
+}
+
+async function loadMessageImage(image, src) {
+  if (!src.startsWith('./api/images/')) {
+    image.src = src;
+    return;
+  }
+  image.addEventListener('error', () => {
+    const invalid = cachedImages.get(src);
+    if (invalid && image.getAttribute('src') === invalid) {
+      cachedImageBytes -= invalid.length * 2;
+      cachedImages.delete(src);
+    }
+  }, { once: true });
+  const cached = cachedImages.get(src);
+  if (cached) {
+    cachedImages.delete(src);
+    cachedImages.set(src, cached);
+    image.src = cached;
+    return;
+  }
+  const signal = imageRequests.signal;
+  try {
+    let request = pendingImages.get(src);
+    if (!request) {
+      request = downloadImage(src, signal).finally(() => {
+        if (!signal.aborted) pendingImages.delete(src);
+      });
+      pendingImages.set(src, request);
+    }
+    const data = await request;
+    if (!signal.aborted) image.src = data;
+  } catch {
+    if (!signal.aborted) image.dispatchEvent(new Event('error'));
+  }
+}
+
 const thumbnailObserver = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries) => {
   if (document.hidden) return;
   for (const { target, isIntersecting } of entries) {
@@ -66,7 +140,7 @@ const thumbnailObserver = typeof IntersectionObserver === 'function' ? new Inter
     thumbnailObserver.unobserve(target);
     const image = target.querySelector('img[data-thumbnail]');
     if (image) {
-      image.src = image.dataset.thumbnail;
+      void loadMessageImage(image, image.dataset.thumbnail);
       delete image.dataset.thumbnail;
     }
   }
@@ -179,6 +253,7 @@ async function refreshList(background = false) {
 }
 
 function showGate() {
+  clearImageCache();
   setComputerName('');
   if (location.pathname.startsWith('/link/')) {
     const form = $('pair-form');
@@ -327,7 +402,7 @@ function openOriginal(src, alt) {
   }, { once: true });
   $('image-viewer-body').replaceChildren(image);
   dialog.showModal();
-  image.src = src;
+  void loadMessageImage(image, src);
 }
 
 function messageImage(src, alt = '消息图片') {
@@ -344,7 +419,18 @@ function messageImage(src, alt = '消息图片') {
   image.alt = '';
   image.decoding = 'async';
   image.hidden = true;
-  image.dataset.thumbnail = stored ? src + '?thumbnail=1' : src;
+  const thumbnail = stored ? src + '?thumbnail=1' : src;
+  image.dataset.thumbnail = thumbnail;
+  let retried = false;
+  image.addEventListener('error', () => {
+    label.textContent = '预览加载失败，点此查看原图';
+    if (!stored || retried) return;
+    retried = true;
+    setTimeout(() => {
+      image.dataset.thumbnail = thumbnail;
+      if (image.isConnected) watchThumbnails();
+    }, 1000);
+  });
   image.addEventListener('load', () => {
     image.hidden = false;
     label.hidden = true;

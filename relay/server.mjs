@@ -116,6 +116,7 @@ const server = createServer({ requestTimeout: 30000 }, async (req, res) => {
         JSON.stringify({
           key,
           method: req.method,
+          imageFlow: path.startsWith('api/images/') || undefined,
           path: '/' + path + query,
           grant,
           body: Buffer.concat(chunks).toString('base64'),
@@ -184,7 +185,9 @@ server.on('upgrade', (req, socket, head) => {
         }
         if (msg.data && res.headersSent) {
           if (res.writableLength > 1024 * 1024) return res.destroy();
-          res.write(Buffer.from(msg.data, 'base64'));
+          res.write(Buffer.from(msg.data, 'base64'), msg.drain && path.startsWith('api/images/') ? () => {
+            if (ws.readyState === 1 && !res.destroyed) ws.send(JSON.stringify({ imageDrain: msg.key }));
+          } : undefined);
         }
         if (msg.end) res.end();
       } catch {

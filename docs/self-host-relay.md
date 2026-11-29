@@ -137,11 +137,11 @@ curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18766/link/000000000
 curl -fsS -o /dev/null -w '%{http_code}\n' https://relay.example.com/link/00000000000000000000000000000000/
 ```
 
-1. 在已安装且能使用 Codex 的 Windows 电脑上打开 Codex Link。进入「连接设置」，填入 `https://relay.example.com` 并点「保存设置」。
+1. 在已安装且能使用 Codex 的 Windows 电脑上打开 Codex Link。进入「连接设置」，填入 `https://relay.example.com`，点击「测试连接」检查 HTTPS 配对入口。测试成功后点「保存设置」。
 2. 用控制面板的「停止服务」和「启动服务」重启网页服务。若服务当前已停止，直接启动即可。
 3. 打开「远程访问」，确认中继连接成功。用手机移动数据扫码，在电脑上批准配对。在手机上打开会话并发送一条测试消息，确认回复可以流式显示。换域名后需要使用新的二维码。
 
-如果想让安装包默认使用自己的域名，在 Windows x64 构建机的项目根目录运行下面两条命令，输出文件为 `dist/Codex-Link-Setup.exe`。如果使用现有安装包，可以在「连接设置」覆盖默认地址。
+如果想让安装包默认使用自己的域名，在 Windows x64 构建机的项目根目录运行下面两条命令，输出文件为 `dist/Codex-Link-Setup.exe`。构建通用版时省略 `-RelayOrigin` 参数。使用现有安装包时，可在「连接设置」修改地址，或清空并保存以停用中继；重启网页服务后生效。
 
 ```powershell
 npm ci

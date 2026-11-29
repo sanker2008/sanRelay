@@ -1,6 +1,6 @@
-param([Parameter(Mandatory=$true)][uri]$RelayOrigin)
+param([uri]$RelayOrigin)
 $ErrorActionPreference = 'Stop'
-if ($RelayOrigin.Scheme -ne 'https' -or $RelayOrigin.AbsolutePath -ne '/' -or $RelayOrigin.Query -or $RelayOrigin.UserInfo -or $RelayOrigin.Fragment) { throw 'Expected an HTTPS relay origin.' }
+if ($RelayOrigin -and ($RelayOrigin.Scheme -ne 'https' -or $RelayOrigin.AbsolutePath -ne '/' -or $RelayOrigin.Query -or $RelayOrigin.UserInfo -or $RelayOrigin.Fragment)) { throw 'Expected an HTTPS relay origin.' }
 $root = Split-Path -Parent $PSScriptRoot
 & (Join-Path $PSScriptRoot 'build.ps1')
 if ($LASTEXITCODE) { throw 'Desktop build failed.' }
@@ -21,7 +21,10 @@ try {
     }
     Push-Location $stage
     try { & npm.cmd ci --omit=dev --no-audit --no-fund; if ($LASTEXITCODE) { throw 'Dependency installation failed.' } } finally { Pop-Location }
-    [IO.File]::WriteAllText((Join-Path $stage 'distribution.json'), (@{relayOrigin=$RelayOrigin.GetLeftPart('Authority')} | ConvertTo-Json))
+    $distribution = @{}
+    if ($RelayOrigin) { $distribution.relayOrigin = $RelayOrigin.GetLeftPart('Authority') }
+    # Always replace the previous distribution configuration during upgrades.
+    [IO.File]::WriteAllText((Join-Path $stage 'distribution.json'), ($distribution | ConvertTo-Json))
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = Join-Path $temp 'payload.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($stage,$zip)

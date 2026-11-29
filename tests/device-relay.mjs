@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { spawn } from 'node:child_process';
+import { fork, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { networkInterfaces } from 'node:os';
+import sharp from 'sharp';
 import { randomBytes } from 'node:crypto';
 import { readFile, rm, readdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -12,6 +15,9 @@ const ids = [0, 1].map(() => randomBytes(8).toString('hex'));
 let origin = process.env.CLINK_TEST_ORIGIN,
   relay;
 const devices = [];
+const original = await sharp(randomBytes(2048 * 2048 * 3), { raw: { width: 2048, height: 2048, channels: 3 } }).png().toBuffer();
+const thumbnail = await sharp(original).resize(320).webp().toBuffer();
+const imagePath = 'api/images/' + 'a'.repeat(64) + '.png';
 async function until(check) {
   for (let i = 0; i < 60; i++) {
     try {
@@ -27,6 +33,9 @@ async function makeDevice(id) {
     if (req.url === '/api/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       res.write('data: ready\n\n');
+    } else if (req.url === '/' + imagePath || req.url === '/' + imagePath + '?thumbnail=1') {
+      const small = req.url.endsWith('?thumbnail=1');
+      res.writeHead(200, { 'Content-Type': small ? 'image/webp' : 'image/png' }).end(small ? thumbnail : original);
     } else res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ id }));
   });
   const socketPath = serviceSocket(id);
@@ -107,6 +116,34 @@ try {
   await until(async () => (await fetch(origin + '/link/' + '0'.repeat(32) + '/')).ok);
   const a = await makeDevice(ids[0]),
     b = await makeDevice(ids[1]);
+  async function checkImages(get) {
+    const response = await get(imagePath);
+    assert.equal(response.status, 200);
+    await delay(300); // A mobile reader may stall before consuming a large original.
+    assert.ok(Buffer.from(await response.arrayBuffer()).equals(original));
+    const preview = await get(imagePath + '?thumbnail=1');
+    assert.equal(preview.headers.get('content-type'), 'image/webp');
+    assert.ok(Buffer.from(await preview.arrayBuffer()).equals(thumbnail));
+  }
+  assert.equal((await a.get(imagePath, '')).status, 401);
+  await checkImages(a.get);
+  const lan = Object.values(networkInterfaces()).flat().find(n => n.family === 'IPv4' &&
+    /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(n.address))?.address ?? '127.0.0.1';
+  const reservation = createServer();
+  await new Promise(resolve => reservation.listen(0, lan, resolve));
+  const port = reservation.address().port;
+  await new Promise(resolve => reservation.close(resolve));
+  const gateway = fork(new URL('../lib/web-gateway.mjs', import.meta.url), [lan, String(port), serviceSocket(a.id)],
+    { env: { ...process.env, CODEX_LINK_GATEWAY_TOKEN: 'test' } });
+  try {
+    await until(async () => (await fetch('http://' + lan + ':' + port + '/')).ok);
+    await checkImages(path => fetch('http://' + lan + ':' + port + '/' + path));
+  } finally {
+    const done = once(gateway, 'exit');
+    gateway.disconnect();
+    await done;
+  }
+  console.log('PASS: LAN gateway and paired relay delivered identical large PNG and WebP thumbnail bytes');
   const forged = b.cookie.split('=')[0] + '=' + a.cookie.split('=')[1];
   assert.equal((await b.get('api/threads', forged)).status, 401);
   const stream = await a.get('api/events');
