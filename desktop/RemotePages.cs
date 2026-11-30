@@ -473,22 +473,25 @@ internal sealed partial class ControlPanel
             {
                 var icon = new Bitmap(mark.Width + 6, mark.Height);
                 using (var graphics = Graphics.FromImage(icon))
-                    graphics.DrawImageUnscaled(mark, 0, 0);
+                    graphics.DrawImage(mark, new Rectangle(0, 0, mark.Width, mark.Height),
+                        0, 0, mark.Width, mark.Height, GraphicsUnit.Pixel);
                 project.Image = icon;
             }
             surface.Controls.Add(project);
-            var normalFont = project.Font;
-            var hoverFont = new Font(normalFont, normalFont.Style | FontStyle.Underline);
-            project.MouseEnter += (sender, args) => project.Font = hoverFont;
-            project.MouseLeave += (sender, args) => project.Font = normalFont;
+            Font hoverFont = null;
+            project.MouseEnter += (sender, args) => {
+                if (hoverFont == null) hoverFont = new Font(project.Font, project.Font.Style | FontStyle.Underline);
+                project.Font = hoverFont;
+            };
+            project.MouseLeave += (sender, args) => project.ResetFont();
             var projectTip = new ToolTip();
             projectTip.SetToolTip(project, "在 GitHub 上查看 Codex Link");
             project.Disposed += (sender, args) => {
                 projectTip.Dispose();
-                hoverFont.Dispose();
+                if (hoverFont != null) hoverFont.Dispose();
                 project.Image.Dispose();
             };
-            project.SetBounds(184, 342, 100, 32);
+            project.SetBounds(176, 339, 116, 38);
             project.Click += (sender, args) =>
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(projectUrl) { UseShellExecute = true });
 
