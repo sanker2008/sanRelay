@@ -18,7 +18,8 @@ const { values: options } = parseArgs({
     host: { type: 'string', default: '127.0.0.1' },
     port: { type: 'string', default: '8765' },
     workspace: { type: 'string', default: process.cwd() },
-    codex: { type: 'string', default: process.env.CODEX_LINK_EXECUTABLE || process.env.CODEX_LAN_EXECUTABLE || 'codex.exe' },
+    codex: { type: 'string', default: process.env.CODEX_LINK_EXECUTABLE || process.env.CODEX_LAN_EXECUTABLE },
+    'auto-codex': { type: 'boolean' },
   },
 });
 let listener = selectListener(options.host);
@@ -31,7 +32,7 @@ const compress = promisify(gzip);
 const access = new Access(runtimeFile('pairing', port));
 const initialPin = process.env.CODEX_LINK_INITIAL_PIN;
 delete process.env.CODEX_LINK_INITIAL_PIN;
-const codex = new Codex(options.codex, workspace, runtimeFile('desktop', port), () => access.refreshPin());
+const codex = new Codex(options.codex ?? 'codex.exe', workspace, runtimeFile('desktop', port), () => access.refreshPin());
 const imageStore = new ImageStore(fileURLToPath(new URL('./.runtime/images/', import.meta.url)));
 const conversations = new Conversations(codex, workspace, imageStore);
 const controlToken = randomBytes(32).toString('hex');
@@ -340,7 +341,9 @@ server.listen(serviceSocket(port), async () => {
     access.start(initialPin);
     await codex.connect();
     if (stopping) return;
-    writeState(runtimeFile('service', port), { token: controlToken });
+    writeState(runtimeFile('service', port), {
+      token: controlToken, workspace, codexOverride: options['auto-codex'] ? undefined : options.codex,
+    });
     web.start(listener.address);
   } catch (error) {
     console.error('Codex App Server 启动失败 ' + (error.code ?? error.name));

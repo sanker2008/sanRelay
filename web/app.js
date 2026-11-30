@@ -30,6 +30,8 @@ const state = {
 };
 const isRunning = (run) => run?.status === 'starting' || run?.status === 'inProgress';
 const threadPath = (id, action = '') => '/api/threads/' + id + (action ? '/' + action : '');
+const remotePage = location.pathname.startsWith('/link/');
+let connectionRetry;
 const viewId = [...crypto.getRandomValues(new Uint8Array(12))]
   .map((byte) => byte.toString(16).padStart(2, '0')).join('');
 const draftPrefix = 'codex-link.draft:' + location.pathname + ':';
@@ -252,12 +254,15 @@ async function refreshList(background = false) {
   }
 }
 
-function showGate() {
+function showGate(checking = false) {
+  clearTimeout(connectionRetry);
+  connectionRetry = undefined;
   clearImageCache();
   setComputerName('');
-  if (location.pathname.startsWith('/link/')) {
+  if (remotePage) {
     const form = $('pair-form');
-    form.querySelector('p').textContent = '请在电脑控制面板打开远程访问，生成二维码并用这部手机扫码。';
+    form.querySelector('p').textContent = checking ? '正在连接电脑…' :
+      '请在电脑控制面板打开远程访问，生成二维码并用这部手机扫码。';
     for (const item of form.querySelectorAll('label,input,button')) item.hidden = true;
   }
   clearInterval(presenceTimer);
@@ -305,6 +310,7 @@ function startPresence() {
 
 function renderChat(scrollDown = false) {
   if (!state.selected) return;
+  const historyUnavailable = state.chatLoading || !$('retry-history').hidden;
   $('title').textContent = state.selected.title;
   updateChatLocation();
   const model = modelChoices.get(state.selected.id)?.name ?? state.selected.model;
@@ -313,7 +319,7 @@ function renderChat(scrollDown = false) {
   modelButton.setAttribute('aria-label', model ? '切换模型，当前选择 ' + model : '切换模型');
   modelButton.title = model || '切换模型';
   modelButton.hidden = state.archived;
-  modelButton.disabled = state.chatLoading || state.sending;
+  modelButton.disabled = historyUnavailable || state.sending;
   $('older').hidden = !state.cursor || state.chatLoading;
   const busy = isRunning(state.run) || state.sending;
   const status = state.run;
@@ -333,8 +339,8 @@ function renderChat(scrollDown = false) {
   $('send-icon').toggleAttribute('hidden', !showSendIcon);
   $('send').setAttribute('aria-label', sendLabel);
   $('send').classList.toggle('send-arrow', showSendIcon);
-  $('send').disabled = state.chatLoading || state.sending || state.stopping || state.readingImages || (busy && !canSteer);
-  $('attach-image').disabled = state.chatLoading || state.sending || state.readingImages || state.attachments.length >= 3;
+  $('send').disabled = historyUnavailable || state.sending || state.stopping || state.readingImages || (busy && !canSteer);
+  $('attach-image').disabled = historyUnavailable || state.sending || state.readingImages || state.attachments.length >= 3;
   $('message').placeholder = canSteer ? '补充本轮指令' : '发送消息给 Codex';
   $('stop').hidden = !isRunning(status);
   $('stop').disabled = !status?.turnId || !isRunning(status) || state.stopping;
@@ -365,7 +371,7 @@ function renderChat(scrollDown = false) {
   }
   const nodes = messages.map(renderMessage);
   $('messages').replaceChildren(...(nodes.length ? nodes
-    : [element('p', 'empty', state.chatLoading ? '正在读取会话…' : '还没有消息')]));
+    : [element('p', 'empty', state.chatLoading ? '正在读取会话…' : historyUnavailable ? '未能读取会话' : '还没有消息')]));
   if (scrollDown || nearEnd) scroller.scrollTop = scroller.scrollHeight;
   watchThumbnails();
 }
@@ -623,6 +629,8 @@ function clearSelection() {
   state.stopping = false;
   state.steered = false;
   state.chatLoading = false;
+  $('retry-history').hidden = true;
+  $('retry-history').disabled = false;
   state.readingImages = false;
   state.attachments = [];
   $('image-picker').value = '';
@@ -713,6 +721,25 @@ function observe(id, selection, recovering = false) {
   });
 }
 
+async function refreshChatHistory(id, selection, preserveOlder = true) {
+  await readLatest(id, selection, preserveOlder);
+  if (selection !== state.selection) return;
+  if (!$('retry-history').hidden) {
+    $('chat-error').textContent = '';
+    $('retry-history').hidden = true;
+    renderChat();
+  }
+  if (!document.hidden && !state.events) observe(id, selection);
+}
+
+$('retry-history').addEventListener('click', async () => {
+  const selection = state.selection;
+  $('retry-history').disabled = true;
+  try { await refreshChatHistory(state.selected.id, selection); }
+  catch (error) { if (selection === state.selection) $('chat-error').textContent = error.message; }
+  finally { if (selection === state.selection) $('retry-history').disabled = false; }
+});
+
 async function openThread(thread, recordHistory = true) {
   if (recordHistory) {
     const route = { codexThread: thread.id, archived: state.archived };
@@ -732,13 +759,17 @@ async function openThread(thread, recordHistory = true) {
   renderList();
   renderChat();
   try {
-    await readLatest(thread.id, selection);
-    if (selection !== state.selection) return;
-    state.chatLoading = false;
-    if (!document.hidden) observe(thread.id, selection);
-    renderChat(true);
+    await refreshChatHistory(thread.id, selection, false);
   } catch (error) {
-    if (selection === state.selection) $('chat-error').textContent = error.message;
+    if (selection === state.selection) {
+      $('chat-error').textContent = error.message;
+      $('retry-history').hidden = false;
+    }
+  } finally {
+    if (selection === state.selection) {
+      state.chatLoading = false;
+      renderChat(true);
+    }
   }
 }
 
@@ -831,7 +862,7 @@ $('refresh').addEventListener('click', async (event) => {
   let chat;
   if (state.selected && !state.chatLoading) {
     $('chat-error').textContent = '';
-    chat = readLatest(state.selected.id, selection, true);
+    chat = refreshChatHistory(state.selected.id, selection);
   }
   const [listResult, chatResult] = await Promise.allSettled([list, chat]);
   button.disabled = false;
@@ -978,7 +1009,7 @@ async function sendMessage() {
   const text = draft.trim();
   const attachments = state.attachments;
   if ((!text && !attachments.length) || state.archived || !state.selected ||
-      state.sending || state.stopping || state.chatLoading || state.readingImages) return;
+      state.sending || state.stopping || state.chatLoading || !$('retry-history').hidden || state.readingImages) return;
   const running = isRunning(state.run);
   const turnId = state.run?.turnId;
   if (running && (!turnId || state.run.status !== 'inProgress')) return;
@@ -1081,13 +1112,18 @@ document.addEventListener('visibilitychange', async () => {
     state.events = null;
     return;
   }
-  if ($('app').hidden) return;
+  if ($('app').hidden) {
+    if (connectionRetry !== undefined) void connectApp();
+    return;
+  }
   heartbeat();
   if (state.selected && !state.chatLoading) {
     const { id } = state.selected;
     const selection = state.selection;
-    await readLatest(id, selection, true).catch(() => {});
-    if (selection === state.selection && !document.hidden && !state.events) observe(id, selection);
+    await refreshChatHistory(id, selection).catch(() => {
+      if (selection === state.selection && !document.hidden && !state.events && $('retry-history').hidden)
+        observe(id, selection, true);
+    });
   } else if (!state.selected) {
     void refreshList().catch(() => {});
   }
@@ -1157,18 +1193,30 @@ $('desktop-restart').addEventListener('click', () => {
 });
 $('desktop-confirm').addEventListener('click', () => void checkDesktop('restart'));
 
-if (location.pathname.startsWith('/link/')) {
-  showGate();
+if (remotePage) {
+  showGate(true);
   if (window.isSecureContext && 'serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(error => console.warn('远程应用注册失败', error));
   }
 }
-void api('/api/desktop').catch(error => {
-  if (error.status === 404) return refreshList();
-  throw error;
-}).then(() => {
-  showApp();
-  void refreshList().catch(() => {});
-}).catch((error) => {
-  if (error.message !== '请先输入电脑上的配对码。') $('pair-error').textContent = error.message;
-});
+async function connectApp() {
+  clearTimeout(connectionRetry);
+  connectionRetry = undefined;
+  try {
+    await api('/api/desktop', undefined, AbortSignal.timeout?.(8000)).catch(error => {
+      if (error.status === 404) return refreshList();
+      throw error;
+    });
+    $('pair-error').textContent = '';
+    showApp();
+    void refreshList().catch(() => {});
+  } catch (error) {
+    if (error.status === 401) { $('pair-error').textContent = ''; return; }
+    if (remotePage && (!error.status || error.status >= 500 || error.status === 429)) {
+      $('pair-form').querySelector('p').textContent = '暂时连不上电脑，正在等待重新连接…';
+      connectionRetry = setTimeout(() => { if (!document.hidden) void connectApp(); }, 3000);
+    }
+    $('pair-error').textContent = error.message;
+  }
+}
+void connectApp();

@@ -6,6 +6,10 @@
 
 Windows 安装版内置 Node.js 和网页依赖。电脑上需要已经安装、登录并能使用 Codex。首次从开始菜单打开 Codex Link 会自动启动服务。首次使用公网连接，请先在「连接设置」确认或填写自建 HTTPS 中继地址，保存后重启网页服务。点击「远程访问」，开启后生成二维码，手机扫码并在电脑上核对数字、点击「允许这部手机」。配对成功后将手机聊天页加入书签。二维码三分钟有效，已授权手机可使用三十天，控制面板支持随时撤销。
 
+远程配对完成后，可以从会话列表把 Codex Link 安装到手机主屏幕。iPhone 在 Safari 的共享菜单中选择「添加到主屏幕」，Android 在 Chrome 菜单中选择安装。点主屏幕图标会打开这台电脑的固定入口。远程聊天需要手机联网、电脑在线。
+
+会话列表右上角的「设置 → 外观」可以选择跟随系统、浅色或深色。所选外观保存在当前浏览器，下次打开继续使用。
+
 控制面板的「连接设置」标签页可以指定自建 HTTPS 中继或手动选取 Codex 可执行文件。通用安装包默认不连接中继，局域网使用无需填写地址。自建发行版可以预设地址；清空地址并保存、重启网页服务即可停用中继。用户的电脑密钥在首次启用时本地生成。中继终止 TLS 并转发会话内容，设备授权记录保存在电脑上。
 
 双击桌面的「Codex Link」快捷方式，或项目里的 `Codex Link.exe`。服务未运行时，选好网卡并点「启动服务」。手机与电脑连到同一局域网后，扫描窗口里的二维码，再输入窗口显示的 8 位配对码。点击网页地址可在电脑浏览器打开。
@@ -54,12 +58,13 @@ Set-Location 'D:\aidev\codex-link'
 - 网页服务和共享 Codex 桌面客户端都连接本机同一个 Codex App Server。后端 WebSocket 绑定在回环地址，局域网手机连接网页服务。App Server 继承当前 Windows 用户的 Codex 配置、第三方 API 和会话存储。
 - 续聊写入原会话 ID。独立的 Codex 桌面客户端占用会话时，网页会保留待发送的消息，切换到共享 Codex 后可重试。
 - 手机网页显示格式化的 Markdown，并支持在原会话里发送 JPG、PNG 和 WebP 图片，每条最多 3 张。超过 3 MB 的图片会在浏览器里压缩后发送。桌面消息中仍可读取的图片附件，以及 Codex 在回复中嵌入的工作目录图片和生成图片，也支持缩略图。交互式审批和其他文件附件通过 Codex 桌面客户端操作。
+- 对话中的本地 JPG、PNG、WebP、GIF 图片可用 Markdown 图片或普通文件链接展示。路径含空格时写成 `![预览](<D:/项目/效果 图.png>)`。电脑端会读取原文件，因此原文件需要保留。默认读取会话工作目录和 Codex 的 `generated_images` 目录中的 Markdown 引用。若图片保存在独立素材目录，可在启动服务前设置环境变量 `CODEX_LINK_IMAGE_ROOTS`，Windows 上多个绝对目录用分号隔开。
 - 服务只绑定所选网卡的 IPv4 地址，并检查连接是否来自同一私有子网。仅在你信任的局域网使用。当前配对和会话通过 HTTP 传输。
 - 手机打不开时，确认路由器允许设备互访，并检查 Windows 防火墙是否放行这个端口的本地子网流量。
 
 ## 构建多设备安装版
 
-在 Windows x64、Node.js 和 npm 可用的构建机上运行 `.\desktop\package.ps1` 构建通用版，或追加 `-RelayOrigin https://relay.example.com` 为自己的发行版预设地址，得到 `dist/Codex-Link-Setup.exe`。按当前用户安装，可在开始菜单启动。打包脚本按白名单复制文件，仅写入公开服务地址。打包前运行 `npm ci`。
+在安装了 Node.js 和 npm 的 Windows x64 构建机上先运行 `npm ci`，再运行 `.\desktop\package.ps1` 构建通用版。如需预设中继地址，追加 `-RelayOrigin https://relay.example.com`。输出文件为 `dist/Codex-Link-Setup.exe`，按当前用户安装，从开始菜单打开浅蓝侧栏控制面板。打包脚本按白名单复制文件，仅写入公开服务地址。
 
 每位使用者都可以用自己的服务器和域名运行中继，并在 Windows 控制面板的「连接设置」中填入自己的 HTTPS 地址。完整步骤见[自建 HTTPS 中继](docs/self-host-relay.md)，包含 Linux 服务、Nginx、证书、验收和客户端配置。
 
@@ -83,4 +88,4 @@ npm run check
 .\desktop\build.ps1
 ```
 
-构建脚本使用 Windows 自带的 .NET Framework 编译器，在项目根目录生成 `Codex Link.exe`。运行该应用时请把它留在项目目录，桌面快捷方式可以放在其他位置。
+构建脚本使用 Windows 自带的 .NET Framework 编译器，在项目根目录生成 `Codex Link.exe`。如需试用 Glass 面板，安装 .NET 8 SDK 后，给构建或打包脚本追加 `-WithGlass`，再用 PowerShell 运行 `& '.\Codex Link.exe' --glass`。普通启动始终打开浅蓝侧栏控制面板。

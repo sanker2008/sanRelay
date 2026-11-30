@@ -15,7 +15,7 @@ try {
   let approved = false;
   for (let i = 0; i < 90; i++) {
     await new Promise((resolve) => setTimeout(resolve, 2000));
-    if ((await fetch('./api/remote-status')).ok) {
+    if ((await fetch('./pair/complete', { method: 'POST' })).ok) {
       approved = true;
       break;
     }

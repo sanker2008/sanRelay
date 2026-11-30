@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <UseWinUI>true</UseWinUI>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <EnableCoreMrtTooling>true</EnableCoreMrtTooling>
+    <ProjectPriFileName>resources.pri</ProjectPriFileName>
+    <AppxGeneratePriEnabled>true</AppxGeneratePriEnabled>
+    <SelfContained>true</SelfContained>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <DefaultLanguage>zh-CN</DefaultLanguage>
+    <AssemblyName>CodexLink.Glass</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+    <Content Include="../CodexLink.ico" Link="CodexLink.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../icons/*.png" Link="icons/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../icons/LICENSE.txt" Link="icons/LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Panel.xaml" LogicalName="Glass.Panel.xaml" />
+  </ItemGroup>
+  <Target Name="PublishResourceIndex" AfterTargets="Publish">
+    <Copy SourceFiles="$(ProjectPriFullPath)" DestinationFiles="$(PublishDir)resources.pri" />
+  </Target>
+</Project>

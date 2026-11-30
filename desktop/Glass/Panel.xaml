@@ -1,0 +1,70 @@
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" RequestedTheme="Light">
+  <Grid.Resources>
+    <Style x:Key="Quiet" TargetType="Button">
+      <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="CornerRadius" Value="9"/><Setter Property="Padding" Value="12,6"/>
+    </Style>
+  </Grid.Resources>
+  <Grid.RowDefinitions><RowDefinition Height="46"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+  <Grid x:Name="TitleArea" Background="Transparent" Padding="22,0,0,0">
+    <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+      <BitmapIcon UriSource="ms-appx:///icons/link.png" Width="19" Height="19" Foreground="#285582"/>
+      <TextBlock Text="Codex Link" FontFamily="Segoe UI Variable Display" FontWeight="SemiBold" FontSize="15"/>
+    </StackPanel>
+  </Grid>
+  <Grid Grid.Row="1" Margin="12,2,12,12" ColumnSpacing="14">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="154"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+    <Grid Margin="0,14,0,12">
+      <StackPanel Spacing="5">
+        <Border HorizontalAlignment="Stretch" Background="#CAFFFFFF" BorderBrush="#DFFFFFFF" CornerRadius="12" Padding="13,10" AutomationProperties.Name="局域网，当前页面">
+          <StackPanel Orientation="Horizontal" Spacing="11"><BitmapIcon UriSource="ms-appx:///icons/wifi.png" Width="20" Height="20" Foreground="#15599C"/><TextBlock Text="局域网" FontWeight="SemiBold"/></StackPanel>
+        </Border>
+        <Button x:Name="Remote" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="13,10"><StackPanel Orientation="Horizontal" Spacing="11"><BitmapIcon UriSource="ms-appx:///icons/world.png" Width="20" Height="20"/><TextBlock Text="远程访问"/></StackPanel></Button>
+        <Button x:Name="Settings" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="13,10"><StackPanel Orientation="Horizontal" Spacing="11"><BitmapIcon UriSource="ms-appx:///icons/settings.png" Width="20" Height="20"/><TextBlock Text="连接设置"/></StackPanel></Button>
+      </StackPanel>
+      <StackPanel VerticalAlignment="Bottom" Margin="13,0" Spacing="4"><TextBlock x:Name="Service" FontWeight="SemiBold"/><TextBlock x:Name="Presence" FontSize="12" Foreground="#475665"/></StackPanel>
+    </Grid>
+    <Border Grid.Column="1" Background="#F5FAFBFD" BorderBrush="#F3FFFFFF" BorderThickness="1" CornerRadius="20" Padding="24,18">
+      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Spacing="14">
+          <Grid ColumnSpacing="16">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <TextBlock Text="局域网" FontSize="29" FontWeight="SemiBold" FontFamily="Segoe UI Variable Display"/>
+            <TextBlock Grid.Column="1" x:Name="ComputerName" HorizontalTextAlignment="Right" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="#52606E"/>
+          </Grid>
+          <Border Background="White" BorderBrush="#E1E7EC" BorderThickness="1" CornerRadius="16" Padding="14">
+            <Grid ColumnSpacing="18">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="158"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Grid Height="158"><Image x:Name="Qr" AutomationProperties.Name="手机访问二维码"/><TextBlock x:Name="QrHint" TextAlignment="Center" TextWrapping="Wrap" VerticalAlignment="Center"/></Grid>
+              <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="5">
+                <TextBlock Text="扫码连接" FontSize="19" FontWeight="SemiBold"/>
+                <TextBlock Text="手机和电脑需连接同一局域网" Foreground="#52606E" FontSize="12" TextWrapping="Wrap"/>
+                <TextBlock Text="配对码" Margin="0,8,0,0" Foreground="#52606E" FontSize="12"/>
+                <TextBlock x:Name="Pin" FontFamily="Consolas" FontWeight="SemiBold" FontSize="29" IsTextSelectionEnabled="True"/>
+                <HyperlinkButton x:Name="Refresh" Content="刷新配对码" Padding="0,3"/>
+              </StackPanel>
+            </Grid>
+          </Border>
+          <Grid ColumnSpacing="12" RowSpacing="5">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <TextBlock Text="网卡" VerticalAlignment="Center" Foreground="#52606E"/>
+            <ComboBox x:Name="Adapters" Grid.Column="1" HorizontalAlignment="Stretch" AutomationProperties.Name="局域网网卡"/>
+            <TextBlock x:Name="ActiveAdapter" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+            <Button x:Name="Toggle" Grid.Column="2" Style="{StaticResource Quiet}"/>
+            <TextBlock Grid.Row="1" Text="网页地址" VerticalAlignment="Center" Foreground="#52606E"/>
+            <HyperlinkButton Grid.Row="1" Grid.Column="1" x:Name="Address" Padding="0,4"/>
+            <Button Grid.Row="1" Grid.Column="2" x:Name="Copy" Style="{StaticResource Quiet}" Content="复制地址"/>
+          </Grid>
+          <Border Height="1" Background="#DFE6EB"/>
+          <Grid ColumnSpacing="6"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="Shared" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="13"/>
+            <Button Grid.Column="1" x:Name="Restart" Style="{StaticResource Quiet}" Content="重启 Codex"/>
+            <Button Grid.Column="2" x:Name="Launch" Content="打开共享 Codex" CornerRadius="9" Style="{ThemeResource AccentButtonStyle}"/>
+          </Grid>
+          <TextBlock x:Name="Hint" FontSize="12" Foreground="#52606E" TextWrapping="Wrap"/>
+        </StackPanel>
+      </ScrollViewer>
+    </Border>
+  </Grid>
+</Grid>

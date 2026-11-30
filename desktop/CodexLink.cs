@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -31,11 +32,12 @@ internal sealed class PanelApplication : WindowsFormsApplicationBase
     public PanelApplication() { IsSingleInstance = true; }
     protected override void OnCreateMainForm()
     {
-        MainForm = new ControlPanel(AppDomain.CurrentDomain.BaseDirectory, CommandLineArgs.Contains("--tray"));
+        MainForm = new ControlPanel(AppDomain.CurrentDomain.BaseDirectory, CommandLineArgs.Contains("--tray"), CommandLineArgs.Contains("--glass"));
     }
     protected override void OnStartupNextInstance(StartupNextInstanceEventArgs e)
     {
-        if (!e.CommandLine.Contains("--tray")) ((ControlPanel)MainForm).RestorePanel();
+        e.BringToForeground = false;
+        if (!e.CommandLine.Contains("--tray")) ((ControlPanel)MainForm).RestorePanel(e.CommandLine.Contains("--glass"));
         base.OnStartupNextInstance(e);
     }
 }
@@ -81,6 +83,7 @@ internal sealed partial class ControlPanel : Form
     private readonly Button launchDesktop;
     private readonly Button restartCodex;
     private readonly Label desktopStatus;
+    private readonly Label computerName;
     private readonly Timer timer;
 
     private string currentUrl;
@@ -95,8 +98,11 @@ internal sealed partial class ControlPanel : Form
     private bool pairingRefreshing;
     private bool serviceEnabled;
 
-    public ControlPanel(string project, bool startInTray)
+    private bool useGlass;
+
+    public ControlPanel(string project, bool startInTray, bool useGlass = false)
     {
+        this.useGlass = useGlass;
         this.project = project;
         runtime = Path.Combine(project, ".runtime");
         Text = "Codex Link 控制面板";
@@ -132,17 +138,22 @@ internal sealed partial class ControlPanel : Form
         shell.SetBounds(202, 10, 518, 470);
         Round(shell, 21);
         Controls.Add(shell);
-        Label heading = AddLabel(shell, "局域网", 23, 13, 454, 42);
+        Label heading = AddLabel(shell, "局域网", 23, 13, 270, 42);
         heading.Font = new Font(Font.FontFamily, 20F, FontStyle.Bold);
+        computerName = AddLabel(shell, "", 304, 10, 190, 42, ContentAlignment.MiddleRight);
+        computerName.AccessibleName = "本机显示名称";
+        computerName.UseMnemonic = false;
+        computerName.AutoEllipsis = true;
+        computerName.ForeColor = Muted;
 
         var lan = new Panel();
         var remote = new Panel();
         var settings = new Panel();
-        new RemotePages(remote, settings, runtime);
+        new RemotePages(remote, settings, runtime, name => computerName.Text = name);
         Panel[] pages = { lan, remote, settings };
         string[] names = { "局域网", "远程访问", "连接设置" };
-        string[] glyphs = { "\uE839", "\uE774", "\uE713" };
-        var nav = new RadioButton[pages.Length];
+        string[] icons = { "wifi", "world", "settings" };
+        navigation = new RadioButton[pages.Length];
         for (int i = 0; i < pages.Length; i++)
         {
             int index = i;
@@ -155,27 +166,25 @@ internal sealed partial class ControlPanel : Form
                 Text = names[i], AccessibleName = names[i], Appearance = Appearance.Button,
                 FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleLeft,
                 Padding = new Padding(43, 0, 0, 0), UseVisualStyleBackColor = false,
-                Font = new Font(Font.FontFamily, 10F), BackColor = Paper
+                Font = new Font(Font.FontFamily, 10F), BackColor = Paper, ForeColor = Muted
             };
             item.FlatAppearance.BorderSize = 0;
             item.FlatAppearance.CheckedBackColor = Color.White;
             item.FlatAppearance.MouseOverBackColor = AccentSoft;
             item.SetBounds(14, 100 + i * 49, 174, 41);
             Round(item, 12);
-            var glyphFont = new Font("Segoe MDL2 Assets", 13F);
-            item.Paint += (sender, args) => TextRenderer.DrawText(args.Graphics, glyphs[index], glyphFont,
-                new Rectangle(5, 0, 39, item.Height), item.ForeColor,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-            item.Disposed += (sender, args) => glyphFont.Dispose();
+            Bitmap icon = LoadNavigationIcon(icons[index]);
+            item.Paint += (sender, args) => PaintNavigationIcon(args.Graphics, item, icon);
+            item.Disposed += (sender, args) => icon.Dispose();
             item.CheckedChanged += (sender, args) => {
                 page.Visible = item.Checked;
                 item.ForeColor = item.Checked ? Accent : Muted;
                 if (item.Checked) heading.Text = item.Text;
             };
             Controls.Add(item);
-            nav[i] = item;
+            navigation[i] = item;
         }
-        nav[0].Checked = true;
+        navigation[0].Checked = true;
 
         var card = new Panel { BackColor = Color.White };
         card.Paint += PaintPairingSurface;
@@ -243,10 +252,13 @@ internal sealed partial class ControlPanel : Form
 
         timer = new Timer { Interval = 750 };
         timer.Tick += (sender, args) => RefreshStatus();
+        navigation[0].Click += (sender, args) => RestorePanel();
         if (startInTray) { ShowInTaskbar = false; WindowState = FormWindowState.Minimized; }
+        else if (useGlass && File.Exists(GlassExecutable)) { ShowInTaskbar = false; Opacity = 0; }
         Shown += (sender, args) => {
             StartPanel();
-            if (startInTray) { Hide(); ShowInTaskbar = true; timer.Stop(); }
+            if (startInTray) { Hide(); timer.Stop(); }
+            else RestorePanel();
         };
         var trayMenu = new ContextMenuStrip();
         var tray = new NotifyIcon { Icon = Icon, Text = "Codex Link", ContextMenuStrip = trayMenu, Visible = true };
@@ -263,6 +275,7 @@ internal sealed partial class ControlPanel : Form
         };
         FormClosed += (sender, args) =>
         {
+            CloseGlass();
             tray.Visible = false;
             tray.Dispose();
             trayMenu.Dispose();
@@ -280,6 +293,31 @@ internal sealed partial class ControlPanel : Form
         using (var wash = new LinearGradientBrush(bounds, Color.FromArgb(224, 238, 253),
             Color.FromArgb(251, 251, 255), 45F))
             e.Graphics.FillRectangle(wash, bounds);
+    }
+
+    private static Bitmap LoadNavigationIcon(string name)
+    {
+        using (Stream asset = typeof(ControlPanel).Assembly.GetManifestResourceStream("CodexLink.Icons." + name + ".png"))
+        using (Image source = Image.FromStream(asset))
+            return new Bitmap(source);
+    }
+
+    private static void PaintNavigationIcon(Graphics graphics, RadioButton item, Bitmap icon)
+    {
+        int size = (int)Math.Round(20 * graphics.DpiX / 96);
+        int left = (item.Padding.Left - size) / 2 + 3;
+        var target = new Rectangle(left, (item.Height - size) / 2, size, size);
+        Color color = item.ForeColor;
+        using (var tint = new ImageAttributes())
+        {
+            tint.SetColorMatrix(new ColorMatrix {
+                Matrix00 = color.R / 255F, Matrix11 = color.G / 255F, Matrix22 = color.B / 255F
+            });
+            var interpolation = graphics.InterpolationMode;
+            graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            graphics.DrawImage(icon, target, 0, 0, icon.Width, icon.Height, GraphicsUnit.Pixel, tint);
+            graphics.InterpolationMode = interpolation;
+        }
     }
 
     private static void PaintPairingSurface(object sender, PaintEventArgs e)
@@ -312,8 +350,24 @@ internal sealed partial class ControlPanel : Form
             (previous == null || previous.enabled) && adapters.SelectedItem != null) ToggleService();
     }
 
+    internal void RestorePanel(bool glassRequested)
+    {
+        if (useGlass && !glassRequested) CloseGlass();
+        useGlass = glassRequested;
+        RestorePanel();
+    }
+
     internal void RestorePanel()
     {
+        timer.Start();
+        if (useGlass && navigation[0].Checked && OpenGlass()) return;
+        ShowLegacyPanel();
+    }
+
+    private void ShowLegacyPanel()
+    {
+        ShowInTaskbar = true;
+        Opacity = 1;
         Show();
         WindowState = FormWindowState.Normal;
         RefreshStatus();
@@ -548,6 +602,12 @@ internal sealed partial class ControlPanel : Form
     private void RefreshStatus()
     {
         if (IsDisposed) return;
+        if (glass != null && !glassReady && DateTime.UtcNow >= glassStartupDeadline)
+        {
+            CloseGlass();
+            ShowLegacyPanel();
+            return;
+        }
         IPAddress running;
         WebSnapshot web = ReadSnapshot<WebSnapshot>("web");
         if (web != null && !BackendRunning(web.pid)) web = null;
@@ -603,6 +663,7 @@ internal sealed partial class ControlPanel : Form
             shared ? (web == null ? "停止服务也会断开共享 Codex。" : "网页服务停止后，共享 Codex 仍可使用。") :
             running != null ? "原来的 Codex 已打开时，点「重启 Codex」切换到共享模式。" :
             adapters.Items.Count == 0 ? "连接 Wi-Fi 或网线后重新打开控制面板。" : "选好网卡后启动服务。");
+        SendGlassState();
     }
 
     private async void RefreshPairingCode()

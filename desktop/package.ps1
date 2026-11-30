@@ -1,15 +1,15 @@
-param([uri]$RelayOrigin)
+param([uri]$RelayOrigin, [switch]$WithGlass)
 $ErrorActionPreference = 'Stop'
 if ($RelayOrigin -and ($RelayOrigin.Scheme -ne 'https' -or $RelayOrigin.AbsolutePath -ne '/' -or $RelayOrigin.Query -or $RelayOrigin.UserInfo -or $RelayOrigin.Fragment)) { throw 'Expected an HTTPS relay origin.' }
 $root = Split-Path -Parent $PSScriptRoot
-& (Join-Path $PSScriptRoot 'build.ps1')
-if ($LASTEXITCODE) { throw 'Desktop build failed.' }
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('codex-link-package-' + [guid]::NewGuid())
 $stage = Join-Path $temp 'files'
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Path $stage,$dist,(Join-Path $stage 'runtime') -Force | Out-Null
 try {
-    foreach ($name in @('Codex Link.exe','web','lib','start.ps1','stop.ps1','open-desktop.ps1','server.mjs','package.json','package-lock.json')) {
+    & (Join-Path $PSScriptRoot 'build.ps1') -WithGlass:$WithGlass -OutputDirectory $stage
+    if ($LASTEXITCODE) { throw 'Desktop build failed.' }
+    foreach ($name in @('web','lib','start.ps1','stop.ps1','open-desktop.ps1','server.mjs','package.json','package-lock.json')) {
         Copy-Item -LiteralPath (Join-Path $root $name) -Destination $stage -Recurse
     }
     Copy-Item (Get-Command node.exe).Source (Join-Path $stage 'runtime/node.exe')

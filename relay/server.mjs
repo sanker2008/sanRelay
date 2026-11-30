@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { randomBytes, createHash, createHmac } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { WebSocketServer } from 'ws';
-import { setWebHeaders } from '../lib/access.mjs';
+import { readPairingInvite, setWebHeaders } from '../lib/access.mjs';
 
 const sockets = new Map();
 const pending = new Map();
@@ -52,6 +52,10 @@ const wsServer = new WebSocketServer({
   perMessageDeflate: false,
 });
 const hex = (n) => randomBytes(n).toString('hex');
+const cookieOptions = '; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=';
+function readCookie(header, name) {
+  return header?.split(/;\s*/).find(part => part.startsWith(name + '='))?.slice(name.length + 1);
+}
 const fail = (res, status, error) => {
   if (res.headersSent) return res.destroy();
   res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error }));
@@ -67,7 +71,8 @@ const server = createServer({ requestTimeout: 30000 }, async (req, res) => {
       return res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' }).end(file);
     }
     const claim = path === 'claim' && req.method === 'POST';
-    if (!claim && (!/^api\/[a-z0-9/-]+(?:\.(?:jpeg|png|webp|gif))?$/.test(path) || path === 'api/pair'))
+    const complete = path === 'pair/complete' && req.method === 'POST';
+    if (!claim && !complete && (!/^api\/[a-z0-9/-]+(?:\.(?:jpeg|png|webp|gif))?$/.test(path) || path === 'api/pair'))
       return fail(res, 404, '地址无效');
     if (
       !['POST', 'GET'].includes(req.method) ||
@@ -75,20 +80,20 @@ const server = createServer({ requestTimeout: 30000 }, async (req, res) => {
     )
       return fail(res, 403, '来源无效');
     const cookieName = '__Host-clink-' + id;
-    const [saved, signature] = String(
-      req.headers.cookie
-        ?.split(/;\s*/)
-        .find((c) => c.startsWith(cookieName + '='))
-        ?.slice(cookieName.length + 1) || '',
-    ).split('.');
+    const pendingCookie = cookieName + '-pending';
+    const candidate = readCookie(req.headers.cookie, pendingCookie);
+    // Older pairing pages poll remote-status directly.
+    const promote = complete || (path === 'api/remote-status' && req.method === 'GET' && Boolean(candidate));
+    const credential = promote ? candidate : readCookie(req.headers.cookie, cookieName);
+    const [saved, signature] = (credential || '').split('.');
     const grant = claim ? hex(32) : saved;
     if (!grant || !/^[a-f0-9]{64}$/.test(grant)) return fail(res, 401, '请在电脑上扫码配对');
-    if (!claim && signature !== sign(id, grant)) return fail(res, 401, '请重新配对');
+    if (!claim && signature !== sign(promote ? 'pending:' + id : id, grant)) return fail(res, 401, '请重新配对');
     const ws = sockets.get(id);
     if (!ws) return fail(res, 503, '电脑离线，请启动 Codex Link');
     if (ws.jobs.size >= 32 || pending.size >= 512) return fail(res, 429, '请求过多');
     const key = hex(12);
-    const job = { ws, res, claim, cookieName, grant, path };
+    const job = { ws, res, claim, promote, cookieName, pendingCookie, grant, path };
     pending.set(key, job);
     ws.jobs.add(key);
     const timer = setTimeout(() => {
@@ -112,14 +117,16 @@ const server = createServer({ requestTimeout: 30000 }, async (req, res) => {
       }
       if (ws.readyState !== 1 || res.destroyed) return fail(res, 503, '电脑已离线');
       if (ws.bufferedAmount > 1024 * 1024) return fail(res, 503, '电脑连接繁忙');
+      const body = Buffer.concat(chunks);
+      if (claim && !readPairingInvite(body)) return fail(res, 400, '配对请求格式无效。');
       ws.send(
         JSON.stringify({
           key,
-          method: req.method,
+          method: promote ? 'GET' : req.method,
           imageFlow: path.startsWith('api/images/') || undefined,
-          path: '/' + path + query,
+          path: promote ? '/api/remote-status' : '/' + path + query,
           grant,
-          body: Buffer.concat(chunks).toString('base64'),
+          body: body.toString('base64'),
         }),
       );
     } finally {
@@ -171,16 +178,15 @@ server.on('upgrade', (req, socket, head) => {
             res.headersSent
           )
             return ws.terminate();
-          if (job.claim && msg.status === 202)
-            res.setHeader(
-              'Set-Cookie',
-              job.cookieName +
-                '=' +
-                job.grant +
-                '.' +
-                sign(id, job.grant) +
-                '; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000',
-            );
+          if (job.claim && msg.status === 202) {
+            res.setHeader('Set-Cookie', job.pendingCookie + '=' + job.grant + '.' +
+              sign('pending:' + id, job.grant) + cookieOptions + '300');
+          } else if (job.promote && msg.status === 200) {
+            res.setHeader('Set-Cookie', [
+              job.cookieName + '=' + job.grant + '.' + sign(id, job.grant) + cookieOptions + '2592000',
+              job.pendingCookie + '=' + cookieOptions + '0',
+            ]);
+          }
           res.writeHead(msg.status, { 'Content-Type': type, 'X-Accel-Buffering': 'no' });
         }
         if (msg.data && res.headersSent) {

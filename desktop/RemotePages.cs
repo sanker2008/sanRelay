@@ -18,12 +18,19 @@ internal sealed partial class ControlPanel
         private sealed class Phone
         {
             public string id { get; set; }
+            public string name { get; set; }
             public long added { get; set; }
+            public long? lastSeenAt { get; set; }
 
-            public override string ToString()
+            public string DisplayName { get { return String.IsNullOrEmpty(name) ? "手机 " + id.Substring(id.Length - 4) : name; } }
+            public string LastSeenText
             {
-                return "手机 " + id.Substring(id.Length - 4) + " · " +
-                    DateTimeOffset.FromUnixTimeMilliseconds(added).ToLocalTime().ToString("g");
+                get { return "最近连接  " + (lastSeenAt.HasValue ? LocalDate(lastSeenAt.Value) : "暂无记录"); }
+            }
+            public string PairedText { get { return "配对时间  " + LocalDate(added); } }
+            private static string LocalDate(long timestamp)
+            {
+                return DateTimeOffset.FromUnixTimeMilliseconds(timestamp).ToLocalTime().ToString("yyyy/MM/dd HH:mm");
             }
         }
 
@@ -39,6 +46,7 @@ internal sealed partial class ControlPanel
 
         private sealed class Settings
         {
+            public string computerName { get; set; }
             public string relayOrigin { get; set; }
             public bool relayDisabled { get; set; }
             public string codexExe { get; set; }
@@ -49,10 +57,10 @@ internal sealed partial class ControlPanel
         private readonly Timer poll = new Timer { Interval = 1500 };
         private readonly Panel remote;
         private readonly PictureBox qr = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, AccessibleName = "远程配对二维码" };
-        private readonly ListBox phones = new ListBox {
-            AccessibleName = "已配对手机", BorderStyle = BorderStyle.None, IntegralHeight = false,
-            BackColor = Paper, ForeColor = Ink,
-        };
+        private readonly Panel phones = new Panel { AutoScroll = true, BackColor = Color.White, AccessibleName = "已配对手机" };
+        private const int PhoneRowHeight = 50;
+        private readonly Dictionary<string, Label> lastSeenLabels = new Dictionary<string, Label>();
+        private Phone[] displayedPhones = new Phone[0];
         private readonly Label status;
         private readonly Label statusHint;
         private readonly Label feedback;
@@ -69,15 +77,12 @@ internal sealed partial class ControlPanel
         private readonly Button invite;
         private readonly Button copy;
         private readonly Button approve;
-        private readonly Button revoke;
-        private readonly Button cancelRevoke;
         private readonly string runtime;
         private Snapshot state;
         private bool changingRemote;
         private string lastImage;
-        private string phoneToRevoke;
 
-        public RemotePages(Panel remote, Panel config, string runtime)
+        public RemotePages(Panel remote, Panel config, string runtime, Action<string> showComputerName)
         {
             this.runtime = runtime;
             this.remote = remote;
@@ -131,37 +136,16 @@ internal sealed partial class ControlPanel
             deviceTitle = AddSectionTitle(deviceCard, "已配对手机", 14, 9, 282);
             noDevices = AddLabel(deviceCard, "暂无已配对的手机。", 14, 41, 282, 43);
             noDevices.ForeColor = Muted;
-            phones.SetBounds(14, 36, 280, 55);
+            phones.SetBounds(14, 36, 442, 60);
+            phones.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             deviceCard.Controls.Add(phones);
-            revoke = AddButton(deviceCard, "撤销授权", 306, 37, 116, 30, StopSoft, Error);
-            cancelRevoke = AddButton(deviceCard, "取消", 306, 71, 116, 25, CopySoft, Muted);
-            phones.SelectedIndexChanged += (sender, args) =>
-            {
-                var selected = phones.SelectedItem as Phone;
-                if (phoneToRevoke != null && (selected == null || phoneToRevoke != selected.id)) CancelRevoke();
-                RenderDeviceActions();
-            };
-            revoke.Click += async (sender, args) =>
-            {
-                var phone = phones.SelectedItem as Phone;
-                if (phone == null) return;
-                if (phoneToRevoke == phone.id)
-                {
-                    await Update("/revoke/" + phone.id);
-                    return;
-                }
-                phoneToRevoke = phone.id;
-                ShowFeedback("撤销后，这部手机需重新配对。", Muted);
-                RenderDeviceActions();
-            };
-            cancelRevoke.Click += (sender, args) => CancelRevoke();
             feedback = AddLabel(remote, "", 16, 392, 436, 24);
             feedback.AccessibleRole = AccessibleRole.StatusBar;
             RenderRemote();
             status.Text = "正在检查服务…";
             statusHint.Text = "";
 
-            BuildSettings(config);
+            BuildSettings(config, showComputerName);
 
             remote.VisibleChanged += async (sender, args) =>
             {
@@ -202,24 +186,65 @@ internal sealed partial class ControlPanel
             feedback.ForeColor = color;
         }
 
-        private void CancelRevoke()
+        private Control CreatePhoneRow(Phone phone)
         {
-            bool hadFocus = cancelRevoke.Focused;
-            phoneToRevoke = null;
-            ShowFeedback("", Muted);
-            RenderDeviceActions();
-            if (hadFocus) revoke.Focus();
-        }
-
-        private void RenderDeviceActions()
-        {
-            revoke.Visible = phones.Items.Count > 0;
-            revoke.Enabled = state != null && phones.SelectedItem != null && !changingRemote;
-            revoke.Text = phoneToRevoke == null ? "撤销授权" : "确认撤销";
-            revoke.BackColor = revoke.Enabled ? StopSoft : CopySoft;
-            revoke.ForeColor = revoke.Enabled ? Error : Muted;
-            cancelRevoke.Visible = phoneToRevoke != null;
-            cancelRevoke.Enabled = !changingRemote;
+            var row = new TableLayoutPanel { Dock = DockStyle.Top, Height = PhoneRowHeight, ColumnCount = 3,
+                RowCount = 2, BackColor = Color.White, Margin = Padding.Empty };
+            row.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            row.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 10));
+            var cell = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            var name = new Label { Text = phone.DisplayName, Dock = DockStyle.Fill, AutoEllipsis = true,
+                TextAlign = ContentAlignment.MiddleLeft, ForeColor = Ink, TabStop = true };
+            var input = new TextBox { MaxLength = 64, Visible = false, AccessibleName = "手机备注",
+                Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top };
+            cell.Controls.Add(name);
+            cell.Controls.Add(input);
+            cell.Resize += (s, e) => input.SetBounds(0, Math.Max(0, (cell.Height - input.PreferredHeight) / 2),
+                Math.Max(1, cell.Width - 6), input.PreferredHeight);
+            var lastSeen = new Label { Text = phone.LastSeenText, Dock = DockStyle.Fill, Margin = Padding.Empty,
+                ForeColor = Accent, TextAlign = ContentAlignment.BottomLeft };
+            var paired = new Label { Text = phone.PairedText, Dock = DockStyle.Fill, Margin = Padding.Empty,
+                ForeColor = Muted, TextAlign = ContentAlignment.TopLeft };
+            lastSeenLabels.Add(phone.id, lastSeen);
+            Action edit = () => {
+                if (changingRemote || state == null || input.Visible) return;
+                input.Text = phone.DisplayName;
+                input.Show(); input.BringToFront(); input.Focus(); input.SelectAll();
+            };
+            name.DoubleClick += (s, e) => edit();
+            lastSeen.DoubleClick += (s, e) => edit();
+            paired.DoubleClick += (s, e) => edit();
+            row.DoubleClick += (s, e) => edit();
+            name.KeyDown += (s, e) => { if (e.KeyCode == Keys.F2 || e.KeyCode == Keys.Enter) edit(); };
+            input.KeyDown += async (s, e) => {
+                if (e.KeyCode != Keys.Enter && e.KeyCode != Keys.Escape) return;
+                e.SuppressKeyPress = true;
+                string value = input.Text.Trim();
+                input.Hide();
+                name.Focus();
+                if (e.KeyCode == Keys.Enter && value != phone.DisplayName && value != (phone.name ?? ""))
+                    await Update("/rename/" + phone.id, value);
+            };
+            input.Leave += (s, e) => input.Hide();
+            var remove = new LinkLabel { Text = "删除", AccessibleName = "删除 " + phone.DisplayName,
+                Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight, LinkColor = Error,
+                ActiveLinkColor = Error, LinkBehavior = LinkBehavior.HoverUnderline };
+            remove.LinkClicked += async (s, e) => {
+                if (changingRemote || state == null) return;
+                if (MessageBox.Show(remote.FindForm(), "删除后，这部手机需要重新配对。", "删除「" + phone.DisplayName + "」？",
+                    MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.OK)
+                    await Update("/revoke/" + phone.id);
+            };
+            row.Controls.Add(cell, 0, 0);
+            row.SetRowSpan(cell, 2);
+            row.Controls.Add(lastSeen, 1, 0);
+            row.Controls.Add(paired, 1, 1);
+            row.Controls.Add(remove, 2, 0);
+            row.SetRowSpan(remove, 2);
+            return row;
         }
 
         private void RenderRemote()
@@ -260,25 +285,40 @@ internal sealed partial class ControlPanel
                 if (previous != null) previous.Dispose();
             }
             deviceCard.Top = pairing.Bottom + 12;
-            feedback.Top = deviceCard.Bottom + 4;
             if (pairHadFocus && !pairing.ContainsFocus)
             {
                 Button next = confirming ? approve : scanning ? copy : invite;
                 if (next.Enabled) next.Focus();
             }
 
-            Phone[] paired = state == null ? phones.Items.Cast<Phone>().ToArray() : state.phones;
-            if (!phones.Items.Cast<Phone>().Select(phone => phone.id).SequenceEqual(paired.Select(phone => phone.id)))
+            Phone[] paired = state == null ? displayedPhones : state.phones;
+            if (!displayedPhones.Select(p => new { p.id, p.name }).SequenceEqual(paired.Select(p => new { p.id, p.name })))
             {
-                var selected = phones.SelectedItem as Phone;
-                phones.Items.Clear();
-                phones.Items.AddRange(paired);
-                if (selected != null) phones.SelectedIndex = Array.FindIndex(paired, phone => phone.id == selected.id);
+                phones.SuspendLayout();
+                lastSeenLabels.Clear();
+                while (phones.Controls.Count > 0) phones.Controls[0].Dispose();
+                foreach (var phone in paired.Reverse()) phones.Controls.Add(CreatePhoneRow(phone));
+                phones.ResumeLayout(true);
             }
+            else
+            {
+                foreach (var phone in paired)
+                    lastSeenLabels[phone.id].Text = phone.LastSeenText;
+            }
+            displayedPhones = paired;
+            int cardHeight = Math.Min(44 + Math.Max(1, paired.Length) * PhoneRowHeight, Math.Max(100, 374 - deviceCard.Top));
+            if (deviceCard.Height != cardHeight)
+            {
+                var previous = deviceCard.Region;
+                deviceCard.Height = cardHeight;
+                Round(deviceCard, 12);
+                if (previous != null) previous.Dispose();
+            }
+            feedback.Top = deviceCard.Bottom + 4;
             deviceTitle.Text = "已配对手机（" + paired.Length + "）";
+            phones.Enabled = state != null && !changingRemote;
             phones.Visible = paired.Length > 0;
             noDevices.Visible = paired.Length == 0;
-            RenderDeviceActions();
         }
 
         private void UpdateCodeImage(string source)
@@ -340,11 +380,11 @@ internal sealed partial class ControlPanel
             }
         }
 
-        private void BuildSettings(Panel config)
+        private void BuildSettings(Panel config, Action<string> showComputerName)
         {
             const string instructions = "修改中继后需重启网页服务。修改 Codex 路径后需重启共享后端。";
             string file = Path.Combine(runtime, "settings.json");
-            Panel surface = AddRemoteCard(config, 0, 385);
+            Panel surface = AddRemoteCard(config, 0, 397);
             AddSectionTitle(surface, "服务配置", 16, 10, 402);
             const string relayCaption = "中继地址（留空并保存可停用中继）";
             Label relayLabel = AddLabel(surface, relayCaption, 16, 48, 435, 26);
@@ -360,8 +400,12 @@ internal sealed partial class ControlPanel
                 using (var picker = new OpenFileDialog { Filter = "Codex 程序|codex.exe" })
                     if (picker.ShowDialog(config.FindForm()) == DialogResult.OK) exe.Text = picker.FileName;
             };
-            Button save = AddButton(surface, "保存设置", 331, 291, 120, 36, Accent, Color.White);
-            Label note = AddLabel(surface, instructions, 16, 239, 435, 48);
+            AddLabel(surface, "本机显示名称", 16, 242, 108, 32);
+            var computer = AddPathField(surface, "本机显示名称", 132, 239, 319);
+            computer.MaxLength = 64;
+            computer.Text = Environment.MachineName;
+            Button save = AddButton(surface, "保存设置", 331, 340, 120, 36, Accent, Color.White);
+            Label note = AddLabel(surface, instructions, 16, 283, 435, 48);
             note.ForeColor = Muted;
             var startup = new CheckBox {
                 Cursor = Cursors.Hand,
@@ -407,8 +451,9 @@ internal sealed partial class ControlPanel
                 }
                 catch (Exception err) { note.ForeColor = Error; note.Text = err.Message; }
             };
-            var install = new LinkLabel { Text = "获取 Codex 桌面应用", LinkColor = Accent };
-            install.SetBounds(16, 295, 230, 28);
+            var install = new LinkLabel { Text = "获取 Codex 桌面应用", LinkColor = Accent,
+                TextAlign = ContentAlignment.MiddleLeft };
+            install.SetBounds(16, 340, 162, 36);
             surface.Controls.Add(install);
             install.LinkClicked += (sender, args) =>
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://openai.com/codex/") { UseShellExecute = true });
@@ -443,13 +488,14 @@ internal sealed partial class ControlPanel
                 hoverFont.Dispose();
                 project.Image.Dispose();
             };
-            project.SetBounds(16, 340, 100, 32);
+            project.SetBounds(184, 342, 100, 32);
             project.Click += (sender, args) =>
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(projectUrl) { UseShellExecute = true });
 
             try
             {
                 var settings = File.Exists(file) ? json.Deserialize<Settings>(ReadSharedFile(file)) : new Settings();
+                if (!String.IsNullOrWhiteSpace(settings.computerName)) computer.Text = settings.computerName;
                 exe.Text = settings.codexExe;
                 string origin = settings.relayOrigin;
                 string distribution = Path.Combine(Path.GetDirectoryName(runtime), "distribution.json");
@@ -492,6 +538,7 @@ internal sealed partial class ControlPanel
                 relayLabel.Text = relayCaption;
                 relayLabel.ForeColor = relayLabelColor;
             };
+            showComputerName(computer.Text.Trim());
             save.Click += (sender, args) =>
             {
                 try
@@ -504,11 +551,14 @@ internal sealed partial class ControlPanel
                     string temp = file + "." + Guid.NewGuid();
                     File.WriteAllText(temp, json.Serialize(new Settings {
                         relayDisabled = uri == null,
+                        computerName = computer.Text.Trim() == Environment.MachineName ? "" : computer.Text.Trim(),
                         relayOrigin = uri == null ? "" : uri.GetLeftPart(UriPartial.Authority),
                         codexExe = path,
                     }), new UTF8Encoding(false));
                     if (File.Exists(file)) File.Replace(temp, file, null);
                     else File.Move(temp, file);
+                    computer.Text = String.IsNullOrWhiteSpace(computer.Text) ? Environment.MachineName : computer.Text.Trim();
+                    showComputerName(computer.Text);
                     note.ForeColor = Online;
                     note.Text = "设置已保存。" + instructions;
                 }
@@ -520,7 +570,7 @@ internal sealed partial class ControlPanel
             };
         }
 
-        private async Task Update(string action)
+        private async Task Update(string action, string name = null)
         {
             if (remote.IsDisposed || changingRemote) return;
             bool command = action != "/status";
@@ -549,8 +599,11 @@ internal sealed partial class ControlPanel
                     if (command)
                     {
                         request.Method = "POST";
-                        request.ContentLength = 0;
                         request.Headers["Origin"] = url.GetLeftPart(UriPartial.Authority);
+                        byte[] body = Encoding.UTF8.GetBytes(name ?? "");
+                        request.ContentLength = body.Length;
+                        if (body.Length > 0)
+                            using (var stream = request.GetRequestStream()) stream.Write(body, 0, body.Length);
                     }
                     using (var response = request.GetResponse())
                     using (var reader = new StreamReader(response.GetResponseStream()))
@@ -561,9 +614,9 @@ internal sealed partial class ControlPanel
                 if (command)
                 {
                     changingRemote = false;
-                    phoneToRevoke = null;
                     string message = action.StartsWith("/approve/") ? "手机已配对，可以打开手机上的网页。" :
-                        action.StartsWith("/revoke/") ? "已撤销所选手机的授权。" : "";
+                        action.StartsWith("/revoke/") ? "已撤销所选手机的授权。" :
+                        action.StartsWith("/rename/") ? "手机备注已保存。" : "";
                     ShowFeedback(message, Online);
                 }
                 if (!changingRemote) RenderRemote();

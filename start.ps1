@@ -8,14 +8,38 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$settingsPath = Join-Path $PSScriptRoot '.runtime/settings.json'
-if (-not $CodexExe -and (Test-Path $settingsPath)) {
-    $CodexExe = (Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json).codexExe
+function Read-RestartState([string]$file) {
+    try { Get-Content -LiteralPath $file -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json }
+    catch { return $null }
 }
 
-if (-not $CodexExe) { $CodexExe = $env:CODEX_LAN_EXECUTABLE }
-
 if ($RestartSharedBackend) {
+    $previousFile = Join-Path $PSScriptRoot ".runtime/service-$Port.json"
+    $previous = Read-RestartState $previousFile
+    if ($previous) {
+        # Older backends stored just the control token. Recover arguments from
+        # this project's running Node process before stopping it for the upgrade.
+        $webFile = Join-Path $PSScriptRoot ".runtime/web-$Port.json"
+        if (-not $previous.workspace -and ($webState = Read-RestartState $webFile) -and $webState.pid) {
+            $backend = Get-CimInstance Win32_Process -Filter ("ProcessId=" + [int]$webState.pid) -ErrorAction SilentlyContinue
+            $entry = [regex]::Escape((Join-Path $PSScriptRoot 'server.mjs'))
+            $argsPattern = '(?:^|\s)"?' + $entry + '"?\s+--host\s+\S+\s+--port\s+' + $Port +
+                '\s+--workspace\s+(?:"(?<workspace>[^"]+)"|(?<workspace>\S+))\s+--codex\s+(?:"(?<exe>[^"]+)"|(?<exe>\S+))\s*$'
+            if ($backend.Name -eq 'node.exe' -and $backend.CommandLine -match $argsPattern) {
+                $previous = @{ workspace = $Matches.workspace; codexOverride = $Matches.exe }
+                $settingsFile = Join-Path $PSScriptRoot '.runtime/settings.json'
+                if ((Read-RestartState $settingsFile).codexExe) {
+                    $previous.codexOverride = $null
+                }
+            }
+        }
+        if (-not $PSBoundParameters.ContainsKey('Workspace') -and $previous.workspace) {
+            $Workspace = $previous.workspace
+        }
+        if (-not $PSBoundParameters.ContainsKey('CodexExe') -and $previous.codexOverride) {
+            $CodexExe = $previous.codexOverride
+        }
+    }
     & (Join-Path $PSScriptRoot 'stop.ps1') -Port $Port -SharedBackend
     for ($attempt = 0; $attempt -lt 20; $attempt++) {
         if (-not (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)) { break }
@@ -59,6 +83,13 @@ if ($Background) {
     return
 }
 
+$codexOverride = $CodexExe
+$settingsPath = Join-Path $PSScriptRoot '.runtime/settings.json'
+if (-not $CodexExe -and (Test-Path $settingsPath)) {
+    $CodexExe = (Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json).codexExe
+}
+if (-not $CodexExe) { $CodexExe = $env:CODEX_LAN_EXECUTABLE }
+
 if (-not $CodexExe) {
     try { $package = Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction Stop | Sort-Object Version -Descending | Select-Object -First 1 }
     catch { $package = $null }
@@ -90,5 +121,7 @@ if (-not $CodexExe) {
 }
 
 $workspacePath = (Resolve-Path -LiteralPath $Workspace).ProviderPath
-& node (Join-Path $PSScriptRoot 'server.mjs') --host $Address --port $Port --workspace $workspacePath --codex $CodexExe
+$serverArgs = @('--host', $Address, '--port', $Port, '--workspace', $workspacePath, '--codex', $CodexExe)
+if (-not $codexOverride) { $serverArgs += '--auto-codex' }
+& node (Join-Path $PSScriptRoot 'server.mjs') @serverArgs
 exit $LASTEXITCODE
