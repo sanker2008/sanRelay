@@ -167,6 +167,13 @@ try {
   await until(async () => (await fetch(origin + '/link/' + '0'.repeat(32) + '/')).ok);
   const a = await makeDevice(ids[0]),
     b = await makeDevice(ids[1]);
+  const paneModule = await readFile(new URL('../web/chat-pane.mjs', import.meta.url), 'utf8');
+  async function checkPaneModule(get) {
+    const response = await get('chat-pane.mjs');
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /javascript/);
+    assert.equal(await response.text(), paneModule);
+  }
   async function checkImages(get) {
     const response = await get(imagePath);
     assert.equal(response.status, 200);
@@ -178,6 +185,7 @@ try {
   }
   assert.equal((await a.get(imagePath, '')).status, 401);
   await checkImages(a.get);
+  await checkPaneModule(a.get);
   const lan = Object.values(networkInterfaces()).flat().find(n => n.family === 'IPv4' &&
     /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(n.address))?.address ?? '127.0.0.1';
   const reservation = createServer();
@@ -188,7 +196,9 @@ try {
     { env: { ...process.env, CODEX_LINK_GATEWAY_TOKEN: 'test' } });
   try {
     await until(async () => (await fetch('http://' + lan + ':' + port + '/')).ok);
-    await checkImages(path => fetch('http://' + lan + ':' + port + '/' + path));
+    const get = path => fetch('http://' + lan + ':' + port + '/' + path);
+    await checkImages(get);
+    await checkPaneModule(get);
   } finally {
     const done = once(gateway, 'exit');
     gateway.disconnect();

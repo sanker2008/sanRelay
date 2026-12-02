@@ -1,12 +1,13 @@
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { gzip } from 'node:zlib';
 import { Access, acceptsGzip, selectListener, setWebHeaders } from './lib/access.mjs';
 import { Codex, RpcError } from './lib/codex.mjs';
+import { Antigravity } from './lib/antigravity.mjs';
 import { Conversations, HttpError, publicError, recentLimits } from './lib/conversations.mjs';
 import { Presence, computerDisplayName } from './lib/presence.mjs';
 import { ImageStore, imageCount, imageRequestLimit } from './lib/images.mjs';
@@ -20,6 +21,7 @@ const { values: options } = parseArgs({
     workspace: { type: 'string', default: process.cwd() },
     codex: { type: 'string', default: process.env.CODEX_LINK_EXECUTABLE || process.env.CODEX_LAN_EXECUTABLE },
     'auto-codex': { type: 'boolean' },
+    'agy-only': { type: 'boolean' },
   },
 });
 let listener = selectListener(options.host);
@@ -35,11 +37,28 @@ delete process.env.CODEX_LINK_INITIAL_PIN;
 const codex = new Codex(options.codex ?? 'codex.exe', workspace, runtimeFile('desktop', port), () => access.refreshPin());
 const imageStore = new ImageStore(fileURLToPath(new URL('./.runtime/images/', import.meta.url)));
 const conversations = new Conversations(codex, workspace, imageStore);
+const antigravity = new Antigravity(workspace, imageStore, { permitNetwork: permitAgyNetwork });
 const controlToken = randomBytes(32).toString('hex');
 const gatewayToken = randomBytes(32).toString('hex');
 const web = new WebService(port, gatewayToken);
 let presence;
 let stopping = false;
+
+async function permitAgyNetwork({ action } = {}) {
+  let settings;
+  try {
+    settings = JSON.parse(await readFile(new URL('./.runtime/settings.json', import.meta.url), 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+  }
+  if (settings && typeof settings === 'object' && !Array.isArray(settings) &&
+      (settings.agyNetworkMode === undefined || settings.agyNetworkMode === 'system')) return;
+  // Proxy-only mode needs a verified egress policy before it can submit a turn.
+  throw new HttpError(503,
+    '电脑未能确认 Antigravity 仅通过代理联网，' + (action === 'permission' ? '授权未提交。' : '消息未发送。'),
+    'agy_proxy_unavailable');
+}
+
 web.on('status', ({ address, ready }) => {
   if (!ready && presence) {
     presence.close();
@@ -74,7 +93,7 @@ function writeRun(stream) {
     stream.needsRun = true;
     return;
   }
-  const run = conversations.run(stream.id);
+  const run = stream.id.startsWith('agy-') ? antigravity.run(stream.id.slice(4)) : conversations.run(stream.id);
   const previous = stream.run;
   if (!stream.incremental || !run || previous?.key !== run.key) {
     if (writeEvent(stream, 'run', run)) stream.run = run;
@@ -101,7 +120,7 @@ function writeRun(stream) {
   if (writeEvent(stream, 'run-patch', { key, fields: changed, updates })) stream.run = run;
 }
 
-conversations.on('changed', (id) => {
+function changed(id) {
   changes.add(id);
   if (changeTimer) return;
   changeTimer = setTimeout(() => {
@@ -111,7 +130,9 @@ conversations.on('changed', (id) => {
     }
     changes.clear();
   }, 100);
-});
+}
+conversations.on('changed', changed);
+antigravity.on('changed', changed);
 
 const heartbeat = setInterval(() => {
   for (const stream of streams) writeEvent(stream, 'heartbeat', null);
@@ -120,7 +141,8 @@ heartbeat.unref();
 
 const follow = setInterval(() => {
   for (const id of new Set([...streams].map((stream) => stream.id))) {
-    void conversations.follow(id).catch(() => {});
+    if (id.startsWith('agy-')) void antigravity.follow(id.slice(4)).catch(() => {});
+    else void conversations.follow(id).catch(() => {});
   }
 }, 2_000);
 follow.unref();
@@ -187,6 +209,7 @@ function messageInput({ text = '', images = [] }) {
 const idPattern = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 const idRoute = new RegExp('^/api/threads/(' + idPattern + ')(?:/(models|rename|archive|restore|send|stop|steer))?$');
 const validId = new RegExp('^' + idPattern + '$');
+const agyRoute = new RegExp('^/api/threads/agy-(' + idPattern + ')(?:/(send|stop|permission))?$');
 
 async function handle(req, res) {
   setWebHeaders(res);
@@ -256,13 +279,14 @@ async function handle(req, res) {
 
   if (path === '/api/events' && req.method === 'GET') {
     const id = url.searchParams.get('id');
-    if (!validId.test(id ?? '')) throw new HttpError(400, '会话 ID 无效。');
+    const agy = id?.startsWith('agy-');
+    if (!validId.test(agy ? id.slice(4) : id ?? '')) throw new HttpError(400, '会话 ID 无效。');
     if (streams.size >= 24) throw new HttpError(503, '实时连接过多，请关闭多余的页面。');
     const stream = { id, res, expiry: session.expiry, incremental: url.searchParams.get('incremental') === '1' };
     streams.add(stream);
     res.on('close', () => {
       streams.delete(stream);
-      if (![...streams].some((other) => other.id === id)) void conversations.release(id).catch(() => {});
+      if (!agy && ![...streams].some((other) => other.id === id)) void conversations.release(id).catch(() => {});
     });
     res.on('drain', () => {
       if (!stream.needsRun) return;
@@ -272,9 +296,42 @@ async function handle(req, res) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'X-Accel-Buffering': 'no' });
     res.write('retry: 1500\n\n');
     writeRun(stream);
-    void conversations.follow(id).catch(() => {});
+    if (!agy) void conversations.follow(id).catch(() => {});
     return;
   }
+  if (path === '/api/projects/antigravity' && req.method === 'GET') {
+    return json(res, 200, { projects: await antigravity.projects() });
+  }
+  if (path === '/api/threads/antigravity') {
+    if (req.method === 'GET') {
+      const limit = Number(url.searchParams.get('limit') ?? 20);
+      if (!recentLimits.includes(limit)) throw new HttpError(400, '请选择受支持的会话数量。');
+      return json(res, 200, await antigravity.list(limit));
+    }
+    const { cwd, projectId, firstMessage } = await body(req);
+    return json(res, 201, { thread: await antigravity.create(
+      cwd == null ? undefined : input(cwd, 4096, '工作目录'),
+      projectId == null ? undefined : input(projectId, 256, '项目'), firstMessage) });
+  }
+  const agyMatch = agyRoute.exec(path);
+  if (agyMatch) {
+    const [, id, action] = agyMatch;
+    if (!action && req.method === 'GET') {
+      const result = await antigravity.read(id, url.searchParams.get('cursor'), url.searchParams.get('latest') === '1');
+      if (url.searchParams.get('stream') === '1') delete result.run;
+      return json(res, 200, result);
+    }
+    if (!action || req.method !== 'POST') throw new HttpError(405, '此请求方式不可用。');
+    const payload = await body(req, action === 'send' ? imageRequestLimit : undefined);
+    if (action === 'send') return json(res, 202, await antigravity.send(id, ...messageInput(payload)));
+    if (action === 'stop') antigravity.interrupt(id);
+    if (action === 'permission') {
+      await permitAgyNetwork({ action });
+      antigravity.decide(id, payload.key, payload.optionId);
+    }
+    return json(res, 200, { ok: true });
+  }
+  if (options['agy-only']) throw new HttpError(503, '电脑上未配置 Codex。', 'codex_unavailable');
   if (path === '/api/threads' && req.method === 'GET') {
     const archived = url.searchParams.get('archived') === '1';
     const requested = Number(url.searchParams.get('limit') ?? 20);
@@ -339,7 +396,10 @@ server.on('error', (error) => {
 server.listen(serviceSocket(port), async () => {
   try {
     access.start(initialPin);
-    await codex.connect();
+    if (!options['agy-only']) {
+      try { await codex.connect(); }
+      catch { console.error('Codex 连接失败。网页仍可使用 Antigravity，打开 Codex 会话时将重试。'); }
+    }
     if (stopping) return;
     writeState(runtimeFile('service', port), {
       token: controlToken, workspace, codexOverride: options['auto-codex'] ? undefined : options.codex,
@@ -360,6 +420,7 @@ function stop() {
   clearTimeout(changeTimer);
   web.close();
   for (const { res } of streams) res.end();
+  antigravity.close();
   codex.close();
   server.close();
 }

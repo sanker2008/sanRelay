@@ -116,12 +116,10 @@ if (-not $CodexExe) {
     }
 }
 
-if (-not $CodexExe) {
-    throw 'Could not find codex.exe. Pass -CodexExe with the full path to the Codex binary.'
-}
-
 $workspacePath = (Resolve-Path -LiteralPath $Workspace).ProviderPath
-$serverArgs = @('--host', $Address, '--port', $Port, '--workspace', $workspacePath, '--codex', $CodexExe)
+$serverArgs = @('--host', $Address, '--port', $Port, '--workspace', $workspacePath)
+if ($CodexExe) { $serverArgs += @('--codex', $CodexExe) }
+else { $serverArgs += '--agy-only' }
 if (-not $codexOverride) { $serverArgs += '--auto-codex' }
 & node (Join-Path $PSScriptRoot 'server.mjs') @serverArgs
 exit $LASTEXITCODE

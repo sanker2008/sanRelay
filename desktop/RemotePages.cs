@@ -50,6 +50,7 @@ internal sealed partial class ControlPanel
             public string relayOrigin { get; set; }
             public bool relayDisabled { get; set; }
             public string codexExe { get; set; }
+            public string agyNetworkMode { get; set; }
         }
 
         private readonly JavaScriptSerializer json = new JavaScriptSerializer();
@@ -383,36 +384,51 @@ internal sealed partial class ControlPanel
         private void BuildSettings(Panel config, Action<string> showComputerName)
         {
             const string instructions = "修改中继后需重启网页服务。修改 Codex 路径后需重启共享后端。";
+            const string systemNetwork = "沿用电脑的网络配置，可直连或使用已配置的代理。";
+            const string proxyNetwork = "当前无法核验代理出口。手机可浏览会话，发送和新建会被拦截。";
             string file = Path.Combine(runtime, "settings.json");
             Panel surface = AddRemoteCard(config, 0, 397);
             AddSectionTitle(surface, "服务配置", 16, 10, 402);
             const string relayCaption = "中继地址（留空并保存可停用中继）";
-            Label relayLabel = AddLabel(surface, relayCaption, 16, 48, 435, 26);
+            Label relayLabel = AddLabel(surface, relayCaption, 16, 39, 435, 24);
             Color relayLabelColor = relayLabel.ForeColor;
-            var relay = AddPathField(surface, "中继地址", 16, 80, 318);
-            Button test = AddButton(surface, "测试连接", 346, 80, 105, 34, CopySoft, Muted);
+            var relay = AddPathField(surface, "中继地址", 16, 65, 318);
+            Button test = AddButton(surface, "测试连接", 346, 65, 105, 34, CopySoft, Muted);
 
-            AddLabel(surface, "Codex 程序（留空自动检测）", 16, 124, 400, 26);
-            var exe = AddPathField(surface, "Codex 程序路径", 16, 155, 338);
-            Button browse = AddButton(surface, "浏览…", 366, 155, 85, 34, CopySoft, Muted);
+            AddLabel(surface, "Codex 程序（留空自动检测）", 16, 102, 400, 25);
+            var exe = AddPathField(surface, "Codex 程序路径", 16, 129, 338);
+            Button browse = AddButton(surface, "浏览…", 366, 129, 85, 34, CopySoft, Muted);
             browse.Click += (sender, args) =>
             {
                 using (var picker = new OpenFileDialog { Filter = "Codex 程序|codex.exe" })
                     if (picker.ShowDialog(config.FindForm()) == DialogResult.OK) exe.Text = picker.FileName;
             };
-            AddLabel(surface, "本机显示名称", 16, 242, 108, 32);
-            var computer = AddPathField(surface, "本机显示名称", 132, 239, 319);
+            AddLabel(surface, "本机显示名称", 16, 171, 108, 32);
+            var computer = AddPathField(surface, "本机显示名称", 132, 170, 319);
             computer.MaxLength = 64;
             computer.Text = Environment.MachineName;
-            Button save = AddButton(surface, "保存设置", 331, 340, 120, 36, Accent, Color.White);
-            Label note = AddLabel(surface, instructions, 16, 283, 435, 48);
+
+            AddLabel(surface, "Antigravity 网络", 16, 212, 128, 30);
+            var agyMode = new ComboBox { AccessibleName = "Antigravity 网络", DropDownStyle = ComboBoxStyle.DropDownList,
+                FlatStyle = FlatStyle.Flat, BackColor = Paper, ForeColor = Ink };
+            agyMode.Items.AddRange(new[] { "跟随系统", "仅走代理（当前仅浏览）" });
+            agyMode.SelectedIndex = 0;
+            agyMode.SetBounds(151, 213, 300, 30);
+            surface.Controls.Add(agyMode);
+            Label networkNote = AddLabel(surface, systemNetwork, 16, 246, 435, 32);
+            networkNote.ForeColor = Muted;
+            agyMode.SelectedIndexChanged += (sender, args) =>
+                networkNote.Text = agyMode.SelectedIndex == 1 ? proxyNetwork : systemNetwork;
+
+            Button save = AddButton(surface, "保存设置", 331, 351, 120, 36, Accent, Color.White);
+            Label note = AddLabel(surface, instructions, 16, 306, 435, 42);
             note.ForeColor = Muted;
             var startup = new CheckBox {
                 Cursor = Cursors.Hand,
                 Text = "登录 Windows 后自动启动 Codex Link（托盘）", AutoCheck = false,
                 ForeColor = Ink, BackColor = Color.Transparent
             };
-            startup.SetBounds(16, 198, 435, 36);
+            startup.SetBounds(16, 276, 435, 30);
             surface.Controls.Add(startup);
             const string runPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
             const string approvalPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
@@ -453,7 +469,7 @@ internal sealed partial class ControlPanel
             };
             var install = new LinkLabel { Text = "获取 Codex 桌面应用", LinkColor = Accent,
                 TextAlign = ContentAlignment.MiddleLeft };
-            install.SetBounds(16, 340, 162, 36);
+            install.SetBounds(16, 351, 162, 36);
             surface.Controls.Add(install);
             install.LinkClicked += (sender, args) =>
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://openai.com/codex/") { UseShellExecute = true });
@@ -491,7 +507,7 @@ internal sealed partial class ControlPanel
                 if (hoverFont != null) hoverFont.Dispose();
                 project.Image.Dispose();
             };
-            project.SetBounds(176, 339, 116, 38);
+            project.SetBounds(176, 350, 116, 38);
             project.Click += (sender, args) =>
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(projectUrl) { UseShellExecute = true });
 
@@ -500,6 +516,7 @@ internal sealed partial class ControlPanel
                 var settings = File.Exists(file) ? json.Deserialize<Settings>(ReadSharedFile(file)) : new Settings();
                 if (!String.IsNullOrWhiteSpace(settings.computerName)) computer.Text = settings.computerName;
                 exe.Text = settings.codexExe;
+                agyMode.SelectedIndex = settings.agyNetworkMode == "proxy" ? 1 : 0;
                 string origin = settings.relayOrigin;
                 string distribution = Path.Combine(Path.GetDirectoryName(runtime), "distribution.json");
                 if (!settings.relayDisabled && String.IsNullOrEmpty(origin) && File.Exists(distribution))
@@ -548,6 +565,7 @@ internal sealed partial class ControlPanel
                 {
                     string address = relay.Text.Trim(), path = exe.Text.Trim();
                     Uri uri = address.Length == 0 ? null : ParseRelayAddress(address);
+                    bool proxyOnly = agyMode.SelectedIndex == 1;
                     if (path.Length > 0 && (!File.Exists(path) || !Path.GetFileName(path).Equals("codex.exe", StringComparison.OrdinalIgnoreCase)))
                         throw new ArgumentException("请选择有效的 codex.exe。");
                     Directory.CreateDirectory(runtime);
@@ -557,6 +575,7 @@ internal sealed partial class ControlPanel
                         computerName = computer.Text.Trim() == Environment.MachineName ? "" : computer.Text.Trim(),
                         relayOrigin = uri == null ? "" : uri.GetLeftPart(UriPartial.Authority),
                         codexExe = path,
+                        agyNetworkMode = proxyOnly ? "proxy" : "system",
                     }), new UTF8Encoding(false));
                     if (File.Exists(file)) File.Replace(temp, file, null);
                     else File.Move(temp, file);
