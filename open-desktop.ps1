@@ -107,6 +107,10 @@ if ($Restart) {
 
 $env:CODEX_APP_SERVER_WS_URL = $connection.url
 $env:CODEX_APP_SERVER_FORCE_CLI = '0'
+# The external backend predates the desktop's browser-access host. This enables
+# Codex's per-thread cua_repl environment handoff; on Windows it does not start
+# a local daemon, and the explicit WebSocket URL remains the transport.
+$env:CODEX_APP_SERVER_USE_LOCAL_DAEMON = '1'
 $env:NO_PROXY = (@($env:NO_PROXY, '127.0.0.1', 'localhost') | Where-Object { $_ }) -join ','
 $launch = New-Object Diagnostics.ProcessStartInfo($desktopLauncher)
 $launch.UseShellExecute = $false
