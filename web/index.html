@@ -96,7 +96,7 @@
               <p data-ui="chat-error" class="error" role="alert"></p>
               <button data-ui="retry-history" class="secondary" type="button" hidden>重新读取会话</button>
               <form data-ui="composer" class="composer">
-                <input data-ui="image-picker" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
+                <input data-ui="image-picker" type="file" accept="image/*" multiple hidden>
                 <div data-ui="attachment-preview" class="attachment-preview" hidden></div>
                 <div class="composer-row">
                   <button data-ui="attach-image" class="secondary icon-button" type="button" aria-label="添加图片" title="添加图片"><svg class="icon" aria-hidden="true"><use href="./icons.svg#photo-plus"/></svg></button>
@@ -121,12 +121,20 @@
         <form data-ui="new-form">
           <h2>新会话</h2>
           <label for="project">所属项目</label>
-          <select data-ui="project"></select>
+          <select data-ui="project" name="project"></select>
           <p data-ui="project-destination" class="status" aria-live="polite" hidden></p>
+          <button data-ui="start-agy-desktop" class="secondary" type="button" hidden>启动电脑上的 Antigravity</button>
           <label for="workspace">工作目录</label>
-          <select data-ui="workspace" required></select>
-          <label for="first-message" data-ui="first-message-label" hidden>首条消息</label>
-          <textarea data-ui="first-message" rows="3" maxlength="16000" hidden></textarea>
+          <select data-ui="workspace" name="workspace" required></select>
+          <label for="workspace-custom" hidden>自定义目录路径</label>
+          <input data-ui="workspace-custom" name="workspaceCustom" type="text" placeholder="例如 D:\aidev\my-project" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="next" maxlength="4096" hidden>
+          <label for="desktop-model" hidden>模型</label>
+          <select data-ui="desktop-model" name="desktopModel" hidden>
+            <option value="">桌面默认模型</option>
+            <option value="flash_lite">Flash Lite</option>
+            <option value="flash">Flash</option>
+            <option value="pro">Pro</option>
+          </select>
           <p data-ui="new-error" class="error" role="alert"></p>
           <div class="dialog-buttons">
             <button class="secondary" type="button" data-close>取消</button>
@@ -155,6 +163,12 @@
           </header>
           <label for="name">会话标题</label>
           <input data-ui="name" maxlength="160" required>
+          <label for="file-access">手机发起的新一轮 · 文件访问</label>
+          <select data-ui="file-access">
+            <option value="">沿用会话权限</option>
+            <option value="readOnly">只读</option>
+            <option value="workspaceWrite">可写当前工作区</option>
+          </select>
           <dl class="manage-project">
             <dt>项目路径</dt>
             <dd data-ui="manage-project-path"></dd>
@@ -162,7 +176,7 @@
           <p data-ui="manage-error" class="error" role="alert"></p>
           <div class="dialog-buttons">
             <button class="secondary" type="button" data-close>取消</button>
-            <button class="primary" type="submit">保存标题</button>
+            <button class="primary" type="submit">保存</button>
           </div>
         </form>
       </dialog>
@@ -194,6 +208,20 @@
           <div class="settings-actions">
             <button id="desktop-cancel-restart" class="secondary settings-action" type="button" aria-describedby="desktop-restart-warning">取消</button>
             <button id="desktop-confirm" class="primary settings-action" type="button">确认重启</button>
+          </div>
+        </div>
+      </section>
+      <section class="desktop-section" aria-labelledby="agy-desktop-heading">
+        <h3 id="agy-desktop-heading">电脑上的 Antigravity</h3>
+        <div id="agy-desktop-actions" class="desktop-action-panel">
+          <p id="agy-desktop-status" role="status"></p>
+          <button id="agy-desktop-restart" class="secondary settings-action" type="button">重启 Antigravity…</button>
+        </div>
+        <div id="agy-desktop-restart-confirmation" class="desktop-action-panel" hidden>
+          <p id="agy-desktop-restart-warning" class="settings-status">重启可能中断电脑上正在执行的 Antigravity 任务；未运行时会直接启动。</p>
+          <div class="settings-actions">
+            <button id="agy-desktop-cancel-restart" class="secondary settings-action" type="button" aria-describedby="agy-desktop-restart-warning">取消</button>
+            <button id="agy-desktop-confirm" class="primary settings-action" type="button">确认重启</button>
           </div>
         </div>
       </section>

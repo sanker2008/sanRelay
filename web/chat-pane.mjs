@@ -6,6 +6,9 @@ const renderedMessages = new WeakMap();
 const modelChoices = new Map();
 const imageLimit = 3 * 1024 * 1024;
 const imageType = /^image\/(jpeg|png|webp)$/;
+const directUploadImageType = /^image\/(jpeg|png|webp|gif)$/i;
+const imageFileExtension = /\.(?:png|jpe?g|jfif|jpe|webp|gif|bmp|avif|heic|heif|tif|tiff|svg|ico)$/i;
+const isImageFile = (file) => file.type ? file.type.startsWith('image/') : imageFileExtension.test(file.name || '');
 const messageClock = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
@@ -18,24 +21,89 @@ const draftPrefix = 'codex-link.draft:' + location.pathname + ':';
 const memoryDrafts = new Map();
 const sendingThreads = new Set();
 const imageCacheLimit = 32 * 1024 * 1024;
+const maxConcurrentImageLoads = 4;
+const retryImageDelays = [800, 2000, 4500];
 const cachedImages = new Map();
 const pendingImages = new Map();
+const imageLoadQueue = [];
+let activeImageLoads = 0;
 let cachedImageBytes = 0;
 let imageRequests = new AbortController();
 
 export function clearImageCache() {
   imageRequests.abort();
   imageRequests = new AbortController();
+  imageLoadQueue.length = 0;
   pendingImages.clear();
   cachedImages.clear();
   cachedImageBytes = 0;
 }
 
+function pumpImageQueue() {
+  while (activeImageLoads < maxConcurrentImageLoads && imageLoadQueue.length) {
+    const task = imageLoadQueue.shift();
+    if (task.signal.aborted) {
+      task.reject(new DOMException('Aborted', 'AbortError'));
+      continue;
+    }
+    activeImageLoads++;
+    void task.run().then(task.resolve, task.reject).finally(() => {
+      activeImageLoads--;
+      pumpImageQueue();
+    });
+  }
+}
+
+function enqueueImageLoad(src, signal, priority, run) {
+  return new Promise((resolve, reject) => {
+    const entry = { src, signal, priority, run, resolve, reject };
+    if (priority) imageLoadQueue.unshift(entry);
+    else imageLoadQueue.push(entry);
+    pumpImageQueue();
+  });
+}
+
+async function fetchImageWithRetry(src, signal) {
+  let lastError;
+  for (let attempt = 0; attempt <= retryImageDelays.length; attempt++) {
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    try {
+      const response = await fetch(src, { signal });
+      if (response.ok) {
+        const blob = await response.blob();
+        if (!blob.size || !/^image\/(jpeg|png|gif|webp)$/i.test(blob.type)) {
+          throw new Error('Invalid image response');
+        }
+        return blob;
+      }
+      if (![429, 502, 503, 504].includes(response.status) || attempt === retryImageDelays.length) {
+        throw new Error('Image request failed: ' + response.status);
+      }
+      lastError = new Error('Image request failed: ' + response.status);
+    } catch (error) {
+      if (signal.aborted || error?.name === 'AbortError' || attempt === retryImageDelays.length ||
+          error?.message === 'Invalid image response') {
+        throw error;
+      }
+      lastError = error;
+    }
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, retryImageDelays[attempt]);
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+  throw lastError;
+}
+
 async function downloadImage(src, signal) {
-  const response = await fetch(src, { signal });
-  if (!response.ok) throw new Error('Image request failed: ' + response.status);
-  const blob = await response.blob();
-  if (!blob.size || !/^image\/(jpeg|png|gif|webp)$/i.test(blob.type)) throw new Error('Invalid image response');
+  const blob = await fetchImageWithRetry(src, signal);
   const data = await new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
@@ -56,7 +124,7 @@ async function downloadImage(src, signal) {
   return data;
 }
 
-async function loadMessageImage(image, src) {
+async function loadMessageImage(image, src, priority = false) {
   if (!src.startsWith('./api/images/')) {
     image.src = src;
     return;
@@ -79,15 +147,21 @@ async function loadMessageImage(image, src) {
   try {
     let request = pendingImages.get(src);
     if (!request) {
-      request = downloadImage(src, signal).finally(() => {
+      request = enqueueImageLoad(src, signal, priority, () => downloadImage(src, signal)).finally(() => {
         if (!signal.aborted) pendingImages.delete(src);
       });
       pendingImages.set(src, request);
+    } else if (priority) {
+      const idx = imageLoadQueue.findIndex((item) => item.src === src);
+      if (idx > 0) {
+        const [item] = imageLoadQueue.splice(idx, 1);
+        imageLoadQueue.unshift(item);
+      }
     }
     const data = await request;
-    if (!signal.aborted) image.src = data;
+    if (!signal.aborted && image.isConnected) image.src = data;
   } catch {
-    if (!signal.aborted) image.dispatchEvent(new Event('error'));
+    if (!signal.aborted && image.isConnected) image.dispatchEvent(new Event('error'));
   }
 }
 
@@ -162,7 +236,7 @@ async function compressImage(file) {
 }
 
 async function readAttachment(file) {
-  const image = file.size > imageLimit ? await compressImage(file) : file;
+  const image = directUploadImageType.test(file.type) && file.size <= imageLimit ? file : await compressImage(file);
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve({ name: file.name, url: reader.result });
@@ -181,7 +255,7 @@ export function mountChatPane(root, provider, api, navigate) {
     nodes.set(name, node);
     node.id = provider + '-' + name;
   }
-  for (const field of ['for', 'aria-controls', 'aria-labelledby']) {
+  for (const field of ['for', 'aria-controls', 'aria-labelledby', 'aria-describedby']) {
     for (const node of root.querySelectorAll('[' + field + ']')) {
       node.setAttribute(field, node.getAttribute(field).split(' ').map(name => provider + '-' + name).join(' '));
     }
@@ -212,7 +286,7 @@ export function mountChatPane(root, provider, api, navigate) {
     if ([...recentLimit.options].some((option) => option.value === saved)) recentLimit.value = saved;
   } catch {}
   const state = {
-    archived: false, threads: [], projects: [], workspace: '', selected: null, turns: [],
+    archived: false, threads: [], projects: [], desktop: null, workspace: '', selected: null, turns: [],
     cursor: null, events: null, reconnect: null, run: null, selection: 0, refreshing: 0, conversationRequest: null,
     sending: false, stopping: false, steered: false, chatLoading: false, readingImages: false, attachments: [],
   };
@@ -260,6 +334,14 @@ export function mountChatPane(root, provider, api, navigate) {
     renderList();
   }
 
+  function sourceBadge(thread) {
+    if (!isAgy) return null;
+    const kind = thread.source || (thread.desktop ? 'desktop' : 'cli');
+    const labels = { desktop: '桌面', cli: 'CLI', ide: 'IDE' };
+    if (!Object.hasOwn(labels, kind)) return null;
+    return { kind, label: labels[kind] };
+  }
+
   function renderList() {
     const focusedId = document.activeElement?.dataset.threadId;
     const ordered = state.archived ? state.threads : [...state.threads].sort((left, right) =>
@@ -272,6 +354,12 @@ export function mountChatPane(root, provider, api, navigate) {
       const title = element('span', 'thread-title', thread.title);
       if (readDraft(thread.id).trim()) title.prepend(element('span', 'thread-draft', '草稿'));
       const sub = element('span', 'thread-sub');
+      const source = sourceBadge(thread);
+      if (source) {
+        const tag = element('span', 'thread-source', source.label);
+        tag.dataset.source = source.kind;
+        sub.append(tag);
+      }
       const project = element('span', 'thread-project', folderName(thread.cwd));
       sub.append(project, element('time', '', rowDate(thread.updatedAt)));
       if (thread.status === 'active') {
@@ -315,27 +403,35 @@ export function mountChatPane(root, provider, api, navigate) {
     }
   }
 
+  function savedAccess(id) {
+    try { return localStorage.getItem(draftPrefix + 'access:' + id) || ''; } catch { return ''; }
+  }
+
   function renderChat(scrollDown = false) {
     if (!state.selected) return;
     const historyUnavailable = state.chatLoading || !$('retry-history').hidden;
     $('title').textContent = state.selected.title;
-    $('cwd').textContent = state.selected.cwd ?? '';
+    const source = sourceBadge(state.selected);
+    const cwdText = state.selected.cwd ?? '';
+    $('cwd').textContent = source ? (cwdText ? source.label + ' · ' + cwdText : source.label) : cwdText;
     const model = modelChoices.get(state.selected.id)?.name ?? state.selected.model;
     const modelButton = $('choose-model');
     modelButton.textContent = model || '模型';
     modelButton.setAttribute('aria-label', model ? '切换模型，当前选择 ' + model : '切换模型');
     modelButton.title = model || '切换模型';
-    modelButton.hidden = state.archived || isAgy;
+    modelButton.hidden = state.archived || (isAgy && Boolean(state.selected.desktop));
     $('actions').hidden = isAgy;
     modelButton.disabled = historyUnavailable || state.sending;
     $('older').hidden = !state.cursor || state.chatLoading;
     const busy = isRunning(state.run) || state.sending;
     const status = state.run;
-    const canSteer = !isAgy && status?.status === 'inProgress' && Boolean(status.turnId);
+    const canSteer = status?.status === 'inProgress' && Boolean(status.turnId) &&
+      (!isAgy || (state.selected.desktop && status.turnId.startsWith('step-')));
     $('run-status').textContent = status?.error || status?.notice ||
       (busy ? (status?.status === 'starting' ? '正在连接 ' + agent + '…' :
         state.steered ? '已提交补充指令，Codex 正在处理…' : agent + ' 正在处理…') :
         status?.status === 'interrupted' ? '本轮已停止，可在这条会话继续发送。' : '');
+    if (status?.fileAccess && busy) $('run-status').textContent += status.fileAccess === 'readOnly' ? ' · 只读' : ' · 可写当前工作区';
     $('run-status').hidden = !$('run-status').textContent;
     $('run-status').classList.toggle('working', busy);
     $('composer').hidden = state.archived;
@@ -348,8 +444,8 @@ export function mountChatPane(root, provider, api, navigate) {
     $('send').setAttribute('aria-label', sendLabel);
     $('send').classList.toggle('send-arrow', showSendIcon);
     $('send').disabled = historyUnavailable || state.sending || state.stopping || state.readingImages || (busy && !canSteer);
-    $('attach-image').hidden = Boolean(state.selected.desktop);
-    $('attach-image').disabled = state.selected.desktop || historyUnavailable || state.sending || state.readingImages || state.attachments.length >= 3;
+    $('attach-image').hidden = false;
+    $('attach-image').disabled = historyUnavailable || state.sending || state.readingImages || state.attachments.length >= 3;
     $('message').placeholder = canSteer ? '补充本轮指令' : '发送消息给 ' + agent;
     $('stop').hidden = !isRunning(status) || Boolean(state.selected.desktop);
     $('stop').disabled = !status?.turnId || !isRunning(status) || state.stopping || Boolean(status?.cancelling);
@@ -444,12 +540,19 @@ export function mountChatPane(root, provider, api, navigate) {
     }, { once: true });
     $('image-viewer-body').replaceChildren(image);
     dialog.showModal();
-    void loadMessageImage(image, src);
+    void loadMessageImage(image, src, true);
   }
 
   function messageImage(src, alt = '消息图片') {
     const stored = /^\/api\/images\/[a-f0-9]{64}\.(jpeg|png|webp|gif)$/.test(src);
-    if (!stored && src !== '/codex-link.png' && !/^data:image\/(jpeg|png|webp);base64,/.test(src)) {
+    if (!stored && src !== '/codex-link.png' && !/^data:image\/(jpeg|png|webp|gif);base64,/i.test(src)) {
+      if (/^https?:\/\//i.test(src)) {
+        const link = element('a', '', alt);
+        link.href = src;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        return link;
+      }
       return element('span', '', alt);
     }
     if (src.startsWith('/')) src = '.' + src;
@@ -466,12 +569,18 @@ export function mountChatPane(root, provider, api, navigate) {
     let retried = false;
     image.addEventListener('error', () => {
       label.textContent = '预览加载失败，点此查看原图';
-      if (!stored || retried) return;
+      if (!stored) return;
+      if (document.hidden || paused) {
+        image.dataset.thumbnail = thumbnail;
+        return;
+      }
+      if (retried) return;
       retried = true;
       setTimeout(() => {
+        if (!image.isConnected || !image.hidden) return;
         image.dataset.thumbnail = thumbnail;
-        if (image.isConnected) watchThumbnails();
-      }, 1000);
+        watchThumbnails();
+      }, 1500);
     });
     image.addEventListener('load', () => {
       image.hidden = false;
@@ -492,8 +601,12 @@ export function mountChatPane(root, provider, api, navigate) {
       const images = template.content.querySelectorAll('img');
       for (const link of template.content.querySelectorAll('a[href]')) {
         const href = link.getAttribute('href');
-        if (imageSources && Object.hasOwn(imageSources, href) && !link.querySelector('img'))
+        if (imageSources && Object.hasOwn(imageSources, href) && !link.querySelector('img')) {
           link.replaceWith(messageImage(imageSources[href], link.textContent || '消息图片'));
+        } else if (/^https?:\/\//i.test(href)) {
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+        }
       }
       for (const image of images) {
         const source = image.getAttribute('src');
@@ -568,16 +681,12 @@ export function mountChatPane(root, provider, api, navigate) {
 
   async function addAttachments(files) {
     if (!files.length || state.readingImages || state.sending) return;
-    if (state.selected?.desktop) {
-      $('chat-error').textContent = '桌面项目会话支持文字消息，请在电脑上添加图片。';
-      return;
-    }
     if (state.attachments.length + files.length > 3) {
       $('chat-error').textContent = '每条消息最多发送 3 张图片。';
       return;
     }
-    if (files.some((file) => !imageType.test(file.type))) {
-      $('chat-error').textContent = '请选择 JPG、PNG 或 WebP 图片。';
+    if (files.some((file) => !isImageFile(file))) {
+      $('chat-error').textContent = '请选择有效的图片文件。';
       return;
     }
     const selection = state.selection;
@@ -682,6 +791,10 @@ export function mountChatPane(root, provider, api, navigate) {
       const { key, fields, updates } = JSON.parse(event.data);
       if (state.run?.key !== key) return;
       const messages = new Map(state.run.messages.map((message) => [message.id, message]));
+      // Desktop confirmation replaces the temporary Antigravity turn and its placeholder.
+      if (id.startsWith('agy-') && fields.turnId && fields.turnId !== state.run.turnId) {
+        messages.delete(state.run.turnId);
+      }
       for (const { append, ...message } of updates) {
         const text = append === undefined ? message.text : (messages.get(message.id)?.text ?? '') + append;
         messages.set(message.id, { ...message, text });
@@ -828,51 +941,132 @@ export function mountChatPane(root, provider, api, navigate) {
     refreshFeedbackTimer = setTimeout(() => { feedback.textContent = ''; }, 2500);
   });
 
+  const outsideProjectValue = 'outside-of-project';
+  const customWorkspaceValue = '__custom__';
+  const customWorkspaceKey = 'codex-link.agy-custom-cwd';
+
   function projectPath(value) {
     if (/^(?:[a-z]:[\\/]|\\\\|\/\/)/i.test(value)) return value.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
     return value.startsWith('/') ? value.replace(/\/+$/, '') || '/' : '';
   }
 
+  function normalizeDirKey(path) {
+    return projectPath(path) || path;
+  }
+
   function populateAgyProjects(select, projects) {
-    const placeholder = new Option('请选择电脑上的项目', '');
-    placeholder.disabled = true;
-    select.replaceChildren(placeholder);
+    select.replaceChildren(new Option('不选项目（桌面会话）', outsideProjectValue));
     const named = document.createElement('optgroup');
-    named.label = '按名称显示的桌面项目';
+    named.label = '电脑上的桌面项目';
     const paths = document.createElement('optgroup');
     paths.label = '以完整路径命名的独立项目';
+    const multiProject = Boolean(state.desktop?.multiProject);
     for (const project of projects) {
       const path = projectPath(project.name);
       const group = path ? paths : named;
-      group.append(new Option(path ? '独立项目 · ' + project.name : project.name, project.id));
+      const base = path ? '独立项目 · ' + project.name : project.name;
+      const label = project.bound && !multiProject ? base + '（已绑定）' : base;
+      group.append(new Option(label, project.id));
     }
     if (named.children.length) select.append(named);
     if (paths.children.length) select.append(paths);
-    select.append(new Option('CLI Project（保存在 CLI）', ''));
+    select.append(new Option('CLI Project（按目录新建）', ''));
     select.selectedIndex = 0;
     try {
       const previous = localStorage.getItem('codex-link.agy-project');
-      if (projects.some(p => p.id === previous && !projectPath(p.name))) select.value = previous;
+      if (previous === '' || previous === outsideProjectValue) select.value = previous;
+      else if (projects.some(p => p.id === previous)) select.value = previous;
     } catch {}
   }
 
+  function syncCustomWorkspace() {
+    const input = $('workspace-custom');
+    const custom = isAgy && $('workspace').value === customWorkspaceValue;
+    input.hidden = input.labels[0].hidden = !custom;
+    input.required = custom;
+    if (custom && !input.value.trim()) {
+      try { input.value = localStorage.getItem(customWorkspaceKey) ?? ''; } catch {}
+    }
+    if (!custom) input.setCustomValidity('');
+  }
+
   function updateWorkspaceOptions() {
+    const ungroupedDesktop = isAgy && $('project').value === outsideProjectValue;
     const project = state.projects.find(({ id }) => id === $('project').value);
-    const native = Boolean(isAgy && project);
-    $('first-message-label').hidden = !native;
-    $('first-message').hidden = !native;
-    $('first-message').required = native;
+    const native = Boolean(isAgy && (ungroupedDesktop || project));
+    const selectedDisabled = $('project').selectedOptions[0]?.disabled === true;
+    $('desktop-model').hidden = $('desktop-model').labels[0].hidden = !native;
     const note = $('project-destination');
-    note.hidden = !isAgy || (state.projects.length > 0 && $('project').selectedOptions[0]?.disabled);
+    const startAgyButton = $('start-agy-desktop');
+    note.hidden = !isAgy || (state.projects.length > 0 && selectedDisabled);
+    startAgyButton.hidden = !(isAgy && native && !state.desktop?.connected);
     if (isAgy) {
-      note.textContent = native ? '将新建到电脑上绑定的项目：' + project.name
-        : state.projects.length ? '会话将保存在 CLI。'
-        : '选 CLI Project 可直接新建。要新建桌面会话，请先在电脑上启用并绑定「Codex Link 桌面会话」。';
+      if (ungroupedDesktop) {
+        if (state.desktop?.connected && state.desktop.multiProject) {
+          note.textContent = '将新建到电脑 Antigravity 桌面端（不归属项目）。';
+        } else if (state.desktop?.connected) {
+          note.textContent = '当前桌面组件需在 Automations 中重启一次以支持不选项目新建，或改选 CLI Project。';
+        } else {
+          note.textContent = '电脑上的 Antigravity 尚未运行或桌面组件未连接，可点下方按钮远程启动；也可改选 CLI Project。';
+        }
+      } else if (project) {
+        if (state.desktop?.connected && (state.desktop.multiProject || project.bound)) {
+          note.textContent = '将新建到电脑桌面项目：' + project.name;
+        } else if (state.desktop?.connected && !project.bound) {
+          note.textContent = '当前桌面组件仅绑定了另一个项目；在 Antigravity 的 Automations 重启「Codex Link 桌面会话」后可支持全部桌面项目，或改选 CLI Project 按目录新建。';
+        } else {
+          note.textContent = state.desktop?.boundProjectId
+            ? '电脑上的 Antigravity 尚未运行或桌面组件未连接，可点下方按钮远程启动；也可改选 CLI Project 按目录新建。'
+            : '已读取电脑桌面项目：' + project.name + '。可点下方按钮启动 Antigravity 并在 Automations 启用「Codex Link 桌面会话」；或改选 CLI Project 按目录新建。';
+        }
+      } else {
+        note.textContent = state.projects.length
+          ? '会话将保存在 CLI，可直接选电脑项目目录或手动填写目录路径。'
+          : '选 CLI Project 可直接选目录或填写路径新建。要新建桌面会话，请先在电脑上启用并绑定「Codex Link 桌面会话」。';
+      }
+    }
+    const workspaceSelect = $('workspace');
+    if (isAgy) {
+      const options = [];
+      const seen = new Set();
+      const addDirectory = (path, label = path) => {
+        if (!path) return;
+        const key = normalizeDirKey(path);
+        if (seen.has(key)) return;
+        seen.add(key);
+        options.push(new Option(label, path));
+      };
+      if (ungroupedDesktop) {
+        options.push(new Option('不指定目录', ''));
+        for (const item of state.projects) {
+          for (const rootPath of item.roots ?? []) {
+            addDirectory(rootPath, projectPath(item.name) ? rootPath : item.name + ' · ' + rootPath);
+          }
+        }
+        addDirectory(state.workspace);
+        for (const { cwd } of state.threads) addDirectory(cwd);
+      } else if (project) {
+        for (const rootPath of project.roots) addDirectory(rootPath);
+        if (!options.length) options.push(new Option('使用桌面项目的默认环境', ''));
+      } else {
+        for (const item of state.projects) {
+          for (const rootPath of item.roots ?? []) {
+            addDirectory(rootPath, projectPath(item.name) ? rootPath : item.name + ' · ' + rootPath);
+          }
+        }
+        addDirectory(state.workspace);
+        for (const { cwd } of state.threads) addDirectory(cwd);
+        if (!options.length) options.push(new Option('服务工作目录', ''));
+      }
+      options.push(new Option('手动输入其他目录…', customWorkspaceValue));
+      workspaceSelect.replaceChildren(...options);
+      syncCustomWorkspace();
+      return;
     }
     const roots = project?.roots.length ? project.roots : [state.workspace, ...state.threads.map(({ cwd }) => cwd)];
     const known = new Set(roots);
-    $('workspace').replaceChildren(...[...known].filter(Boolean).map((path) => new Option(path, path)));
-    if (native) $('workspace').replaceChildren(new Option('使用桌面项目的默认环境', project.roots[0] ?? ''));
+    workspaceSelect.replaceChildren(...[...known].filter(Boolean).map((path) => new Option(path, path)));
+    syncCustomWorkspace();
   }
 
   async function openNewDialog() {
@@ -883,15 +1077,23 @@ export function mountChatPane(root, provider, api, navigate) {
     select.disabled = true;
     select.replaceChildren(new Option('正在读取项目…', ''));
     $('workspace').disabled = true;
+    $('workspace-custom').disabled = true;
+    $('workspace-custom').hidden = $('workspace-custom').labels[0].hidden = true;
+    $('workspace-custom').required = false;
     $('new-create').disabled = true;
     $('new-error').textContent = '';
     $('project-destination').hidden = true;
-    $('first-message-label').hidden = $('first-message').hidden = true;
-    $('first-message').required = false;
+    $('start-agy-desktop').hidden = true;
+    $('start-agy-desktop').disabled = false;
+    $('desktop-model').value = '';
+    $('desktop-model').hidden = $('desktop-model').labels[0].hidden = true;
     dialog.showModal();
     let projects = [];
+    let desktop = null;
     try {
-      ({ projects } = await api(isAgy ? '/api/projects/antigravity' : '/api/projects'));
+      const result = await api(isAgy ? '/api/projects/antigravity' : '/api/projects');
+      projects = result.projects ?? [];
+      desktop = result.desktop ?? null;
     } catch (error) {
       if (active()) $('new-error').textContent = isAgy && error.status === 404
         ? '当前电脑服务只支持建到 CLI Project。更新并重启 Codex Link 后可选桌面项目。'
@@ -900,6 +1102,7 @@ export function mountChatPane(root, provider, api, navigate) {
     }
     if (!active()) return;
     state.projects = projects;
+    state.desktop = desktop;
     if (isAgy) populateAgyProjects(select, projects);
     else select.replaceChildren(new Option('未分组', ''), ...projects.map(({ id, name }) => new Option(name, id)));
     updateWorkspaceOptions();
@@ -908,6 +1111,7 @@ export function mountChatPane(root, provider, api, navigate) {
     if (isAgy && !$('workspace').options.length) $('workspace').add(new Option('服务工作目录', ''));
     select.disabled = false;
     $('workspace').disabled = false;
+    $('workspace-custom').disabled = false;
     $('new-create').disabled = select.selectedOptions[0]?.disabled === true;
   }
 
@@ -915,21 +1119,82 @@ export function mountChatPane(root, provider, api, navigate) {
     button.setAttribute('aria-label', '新建 ' + agent + ' 会话');
     button.addEventListener('click', () => { void openNewDialog(); });
   }
+  let agyLaunchWatch = 0;
+  $('new-dialog').addEventListener('close', () => { agyLaunchWatch++; });
+  $('start-agy-desktop').addEventListener('click', async () => {
+    const button = $('start-agy-desktop');
+    const dialog = $('new-dialog');
+    const watch = ++agyLaunchWatch;
+    button.disabled = true;
+    $('new-error').textContent = '';
+    $('project-destination').hidden = false;
+    $('project-destination').textContent = '正在启动电脑上的 Antigravity，等待桌面会话组件连接…';
+    try {
+      let job = await api('/api/desktop/antigravity/start', {}, AbortSignal.timeout(8000));
+      while (watch === agyLaunchWatch && dialog.open && job.state === 'running') {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        if (watch !== agyLaunchWatch || !dialog.open) return;
+        job = await api('/api/desktop/antigravity', undefined, AbortSignal.timeout(8000));
+      }
+      if (watch !== agyLaunchWatch || !dialog.open) return;
+      const refreshed = await api('/api/projects/antigravity').catch(() => null);
+      if (watch !== agyLaunchWatch || !dialog.open) return;
+      if (refreshed) {
+        state.projects = refreshed.projects ?? state.projects;
+        state.desktop = refreshed.desktop ?? state.desktop;
+      }
+      updateWorkspaceOptions();
+      if (job.state === 'done') {
+        $('new-error').textContent = '';
+        if (job.message) $('project-destination').textContent = job.message;
+      } else if (job.message) {
+        $('new-error').textContent = job.message;
+      }
+    } catch (error) {
+      if (watch === agyLaunchWatch && dialog.open) {
+        $('new-error').textContent = error.status === 404
+          ? '请更新并重启电脑上的 Codex Link 后再远程启动 Antigravity。'
+          : error.message;
+      }
+    } finally {
+      if (watch === agyLaunchWatch && dialog.open) button.disabled = false;
+    }
+  });
   $('project').addEventListener('change', () => {
     updateWorkspaceOptions();
     $('new-create').disabled = false;
   });
+  $('workspace').addEventListener('change', () => {
+    syncCustomWorkspace();
+    if (!$('workspace-custom').hidden) $('workspace-custom').focus();
+  });
+  $('workspace-custom').addEventListener('input', () => {
+    $('workspace-custom').setCustomValidity('');
+    $('new-error').textContent = '';
+  });
   $('new-form').addEventListener('submit', (event) => {
     event.preventDefault();
-    if ($('new-create').disabled) return;
+    if ($('new-create').disabled || $('project').selectedOptions[0]?.disabled) return;
+    const isCustomWorkspace = isAgy && $('workspace').value === customWorkspaceValue;
+    const cwd = isCustomWorkspace ? $('workspace-custom').value.trim() : $('workspace').value;
+    if (isCustomWorkspace && !cwd) {
+      $('new-error').textContent = '请输入电脑上的绝对目录路径。';
+      $('workspace-custom').focus();
+      return;
+    }
+    const projectId = $('project').value === '__placeholder__' ? '' : $('project').value;
     void during(event.currentTarget, async () => {
       const { thread } = await api(listPath, {
-        projectId: $('project').value || undefined,
-        cwd: $('workspace').value || undefined,
-        firstMessage: isAgy && $('project').value ? $('first-message').value.trim() : undefined,
+        projectId: projectId || undefined,
+        cwd: cwd || undefined,
+        model: isAgy && projectId ? $('desktop-model').value || undefined : undefined,
       });
-      if (isAgy) { try { localStorage.setItem('codex-link.agy-project', $('project').value); } catch {} }
-      $('first-message').value = '';
+      if (isAgy) {
+        try {
+          localStorage.setItem('codex-link.agy-project', projectId);
+          if (isCustomWorkspace && cwd) localStorage.setItem(customWorkspaceKey, cwd);
+        } catch {}
+      }
       $('new-dialog').close();
       if (state.archived) await switchList(false);
       else void refreshList().catch(() => {});
@@ -980,6 +1245,7 @@ export function mountChatPane(root, provider, api, navigate) {
   $('actions').addEventListener('click', () => {
     if (!state.selected) return;
     $('name').value = state.selected.title.slice(0, 160);
+    $('file-access').value = savedAccess(state.selected.id);
     $('manage-project-path').textContent = state.selected.cwd || '未记录';
     $('archive-action').textContent = state.archived ? '恢复' : '归档';
     $('manage-error').textContent = '';
@@ -990,7 +1256,9 @@ export function mountChatPane(root, provider, api, navigate) {
     void during(event.currentTarget, async () => {
       const id = state.selected.id;
       const name = $('name').value.trim();
-      await api(threadPath(id, 'rename'), { name });
+      const access = $('file-access').value;
+      if (name !== state.selected.title) await api(threadPath(id, 'rename'), { name });
+      localStorage.setItem(draftPrefix + 'access:' + id, access);
       if (state.selected?.id === id) {
         state.selected.title = name;
         renderChat();
@@ -1023,7 +1291,8 @@ export function mountChatPane(root, provider, api, navigate) {
         state.sending || state.stopping || state.chatLoading || !$('retry-history').hidden || state.readingImages) return;
     const running = isRunning(state.run);
     const turnId = state.run?.turnId;
-    if (running && (isAgy || !turnId || state.run.status !== 'inProgress')) return;
+    if (running && (!turnId || state.run.status !== 'inProgress' ||
+        (isAgy && (!state.selected.desktop || !turnId.startsWith('step-'))))) return;
     const { id } = state.selected;
     const selection = state.selection;
     sendingThreads.add(id);
@@ -1035,18 +1304,19 @@ export function mountChatPane(root, provider, api, navigate) {
     renderChat(true);
     const payload = { text, images: attachments.map(({ url }) => url) };
     try {
-      if (running) {
+      if (running && !isAgy) {
         await api(threadPath(id, 'steer'), { ...payload, turnId });
         if (selection === state.selection) {
           state.steered = true;
         }
       } else {
-        const selectedModel = modelChoices.get(id);
-        const { run, modelApplied } = await api(threadPath(id, 'send'), { ...payload, model: selectedModel?.id });
+        const selectedModel = running ? undefined : modelChoices.get(id);
+        const { run, modelApplied } = await api(threadPath(id, 'send'), { ...payload, turnId: running ? turnId : undefined, model: selectedModel?.id, fileAccess: isAgy ? undefined : savedAccess(id) || undefined });
         if (modelApplied && modelChoices.get(id) === selectedModel) modelChoices.delete(id);
         if (selection === state.selection) {
           if (modelApplied && selectedModel) state.selected.model = selectedModel.id;
           if (state.run?.key !== run.key) setThreadRun(run);
+          if (running) void readLatest(id, selection, true).catch(() => {});
         }
       }
       if (readDraft(id) === draft) writeDraft(id, '');
@@ -1130,6 +1400,7 @@ export function mountChatPane(root, provider, api, navigate) {
     if (state.selected && !state.chatLoading) {
       const { id } = state.selected;
       const selection = state.selection;
+      watchThumbnails();
       await refreshChatHistory(id, selection).catch(error => {
         if (selection !== state.selection || paused) return;
         if (isAgy && error.code === 'agy_history_unavailable') {
@@ -1178,6 +1449,7 @@ export function mountChatPane(root, provider, api, navigate) {
       listPending = false;
       state.threads = [];
       state.projects = [];
+      state.desktop = null;
       state.workspace = '';
       clearSelection();
       renderList();

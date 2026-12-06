@@ -207,9 +207,9 @@ function messageInput({ text = '', images = [] }) {
 }
 
 const idPattern = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
-const idRoute = new RegExp('^/api/threads/(' + idPattern + ')(?:/(models|rename|archive|restore|send|stop|steer))?$');
+const idRoute = new RegExp('^/api/threads/(' + idPattern + ')(?:/(permission|models|rename|archive|restore|send|stop|steer))?$');
 const validId = new RegExp('^' + idPattern + '$');
-const agyRoute = new RegExp('^/api/threads/agy-(' + idPattern + ')(?:/(send|stop|permission))?$');
+const agyRoute = new RegExp('^/api/threads/agy-(' + idPattern + ')(?:/(models|send|stop|permission))?$');
 
 async function handle(req, res) {
   setWebHeaders(res);
@@ -300,7 +300,8 @@ async function handle(req, res) {
     return;
   }
   if (path === '/api/projects/antigravity' && req.method === 'GET') {
-    return json(res, 200, { projects: await antigravity.projects() });
+    const [projects, desktop] = await Promise.all([antigravity.projects(), antigravity.desktopStatus()]);
+    return json(res, 200, { projects, desktop });
   }
   if (path === '/api/threads/antigravity') {
     if (req.method === 'GET') {
@@ -308,22 +309,23 @@ async function handle(req, res) {
       if (!recentLimits.includes(limit)) throw new HttpError(400, '请选择受支持的会话数量。');
       return json(res, 200, await antigravity.list(limit));
     }
-    const { cwd, projectId, firstMessage } = await body(req);
+    const { cwd, projectId, firstMessage, model } = await body(req);
     return json(res, 201, { thread: await antigravity.create(
       cwd == null ? undefined : input(cwd, 4096, '工作目录'),
-      projectId == null ? undefined : input(projectId, 256, '项目'), firstMessage) });
+      projectId == null ? undefined : input(projectId, 256, '项目'), firstMessage, model) });
   }
   const agyMatch = agyRoute.exec(path);
   if (agyMatch) {
     const [, id, action] = agyMatch;
+    if (action === 'models' && req.method === 'GET') return json(res, 200, await antigravity.models(id));
     if (!action && req.method === 'GET') {
       const result = await antigravity.read(id, url.searchParams.get('cursor'), url.searchParams.get('latest') === '1');
       if (url.searchParams.get('stream') === '1') delete result.run;
       return json(res, 200, result);
     }
-    if (!action || req.method !== 'POST') throw new HttpError(405, '此请求方式不可用。');
+    if (!action || action === 'models' || req.method !== 'POST') throw new HttpError(405, '此请求方式不可用。');
     const payload = await body(req, action === 'send' ? imageRequestLimit : undefined);
-    if (action === 'send') return json(res, 202, await antigravity.send(id, ...messageInput(payload)));
+    if (action === 'send') return json(res, 202, await antigravity.send(id, ...messageInput(payload), payload.model, payload.turnId));
     if (action === 'stop') antigravity.interrupt(id);
     if (action === 'permission') {
       await permitAgyNetwork({ action });
@@ -361,6 +363,7 @@ async function handle(req, res) {
   if (!action || action === 'models' || req.method !== 'POST') throw new HttpError(405, '此请求方式不可用。');
 
   const payload = await body(req, action === 'send' || action === 'steer' ? imageRequestLimit : undefined);
+  if (action === 'permission') conversations.decide(id, payload.key, payload.optionId);
   if (action === 'rename') await conversations.rename(id, input(payload.name, 160, '标题'));
   if (action === 'archive') await conversations.archive(id, true);
   if (action === 'restore') await conversations.archive(id, false);
@@ -373,7 +376,7 @@ async function handle(req, res) {
   }
   if (action === 'send') {
     const model = payload.model == null ? undefined : input(payload.model, 256, '模型');
-    return json(res, 202, await conversations.send(id, ...messageInput(payload), model));
+    return json(res, 202, await conversations.send(id, ...messageInput(payload), model, payload.fileAccess));
   }
   return json(res, 200, { ok: true });
 }

@@ -145,6 +145,7 @@ function setComputerName(name) {
   $('connected-computer').textContent = name || 'Codex Link';
   $('connected-computer').title = name;
   $('desktop-computer-heading').textContent = name ? '电脑上的 Codex · ' + name : '电脑上的 Codex';
+  $('agy-desktop-heading').textContent = name ? '电脑上的 Antigravity · ' + name : '电脑上的 Antigravity';
   document.title = name ? name + ' · Codex Link' : 'Codex Link';
 }
 
@@ -245,12 +246,74 @@ async function checkDesktop(action, polling = false) {
   desktopTimer = setTimeout(() => void checkDesktop(undefined, true), 2500);
 }
 
+const agyRestartButton = $('agy-desktop-restart');
+const agyRestartConfirmation = $('agy-desktop-restart-confirmation');
+let agyDesktopWatch = 0;
+let agyDesktopTimer;
+
+function showAgyRestartConfirmation(show) {
+  $('agy-desktop-actions').hidden = show;
+  agyRestartConfirmation.hidden = !show;
+}
+
+function agyDesktopView(message, mode) {
+  showAgyRestartConfirmation(false);
+  $('agy-desktop-status').textContent = message;
+  agyRestartButton.disabled = mode === 'busy';
+}
+
+async function checkAgyDesktop(action, polling = false) {
+  clearTimeout(agyDesktopTimer);
+  const watch = ++agyDesktopWatch;
+  if (!polling) agyDesktopView(action ? '正在发送指令…' : '正在检查状态…', 'busy');
+  try {
+    const signal = AbortSignal.timeout(8000);
+    const job = await api('/api/desktop/antigravity' + (action ? '/' + action : ''), action ? {} : undefined, signal);
+    if (watch !== agyDesktopWatch) return;
+    if (job.state !== 'running') {
+      let message = job.message;
+      if (!action && (job.state === 'idle' || job.state === 'done')) {
+        const info = await api('/api/projects/antigravity', undefined, signal).catch(() => null);
+        if (watch !== agyDesktopWatch) return;
+        if (info?.desktop) {
+          message = info.desktop.connected
+            ? 'Antigravity 已连接，可直接新建和续聊桌面项目。'
+            : info.desktop.boundProjectId
+              ? 'Antigravity 未运行时，重启也会启动它。'
+              : '桌面会话组件尚未连接。Antigravity 未运行时重启会启动它，请在 Automations 中启用「Codex Link 桌面会话」。';
+        }
+      }
+      agyDesktopView(message || 'Antigravity 未运行时，重启也会启动它。', 'ready');
+      if (job.state === 'done') agyPane?.pollList();
+      return;
+    }
+    agyDesktopView(job.action === 'restart'
+      ? '正在重启 Antigravity，等待桌面会话组件连接…'
+      : '正在启动 Antigravity，等待桌面会话组件连接…', 'busy');
+  } catch (error) {
+    if (watch !== agyDesktopWatch) return;
+    if (error.status && error.status < 500) {
+      agyDesktopView(error.status === 404 ? '请更新并重启电脑上的 Codex Link。' : error.message, 'busy');
+      return;
+    }
+    agyDesktopView('暂时无法确认 Antigravity 状态，正在重新连接…', 'busy');
+  }
+  agyDesktopTimer = setTimeout(() => void checkAgyDesktop(undefined, true), 2500);
+}
+
 $('desktop-controls').addEventListener('click', () => {
   desktopDialog.showModal();
   $('desktop-heading').focus({ preventScroll: true });
   void checkDesktop();
+  void checkAgyDesktop();
 });
-desktopDialog.addEventListener('close', () => { desktopWatch++; clearTimeout(desktopTimer); });
+desktopDialog.addEventListener('close', () => {
+  desktopDialog.returnValue = '';
+  desktopWatch++;
+  agyDesktopWatch++;
+  clearTimeout(desktopTimer);
+  clearTimeout(agyDesktopTimer);
+});
 restartButton.addEventListener('click', () => {
   showRestartConfirmation(true);
   $('desktop-cancel-restart').focus();
@@ -260,14 +323,34 @@ function cancelRestart() {
   restartButton.focus();
 }
 $('desktop-cancel-restart').addEventListener('click', cancelRestart);
+agyRestartButton.addEventListener('click', () => {
+  showAgyRestartConfirmation(true);
+  $('agy-desktop-cancel-restart').focus();
+});
+function cancelAgyRestart() {
+  showAgyRestartConfirmation(false);
+  agyRestartButton.focus();
+}
+$('agy-desktop-cancel-restart').addEventListener('click', cancelAgyRestart);
 desktopDialog.addEventListener('cancel', event => {
-  if (restartConfirmation.hidden) return;
-  event.preventDefault();
-  cancelRestart();
+  if (!restartConfirmation.hidden) {
+    event.preventDefault();
+    cancelRestart();
+    return;
+  }
+  if (!agyRestartConfirmation.hidden) {
+    event.preventDefault();
+    cancelAgyRestart();
+  }
 });
 $('desktop-confirm').addEventListener('click', () => {
   if (!desktopDialog.open || restartConfirmation.hidden) return;
   void checkDesktop('restart');
+  $('desktop-heading').focus({ preventScroll: true });
+});
+$('agy-desktop-confirm').addEventListener('click', () => {
+  if (!desktopDialog.open || agyRestartConfirmation.hidden) return;
+  void checkAgyDesktop('restart');
   $('desktop-heading').focus({ preventScroll: true });
 });
 

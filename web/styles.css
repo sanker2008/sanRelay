@@ -186,7 +186,19 @@ input, select {
 .thread[aria-current="true"] { border-color: var(--selection-edge); background: var(--accent-soft); }
 .thread-title { display: block; font-size: 14px; font-weight: 630; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .thread-draft { display: inline-block; margin-inline-end: 6px; padding: 1px 5px; border-radius: 4px; background: var(--draft-bg); color: var(--draft-ink); font-size: 12px; line-height: 1.4; vertical-align: 1px; }
-.thread-sub { display: flex; justify-content: space-between; gap: 10px; margin-top: 4px; font-size: 12px; color: var(--muted); }
+.thread-sub { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 4px; font-size: 12px; color: var(--muted); }
+.thread-source {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 640;
+  line-height: 1.55;
+  background: var(--code-bg);
+  color: var(--muted);
+}
+.thread-source[data-source="desktop"] { background: var(--accent-soft); color: var(--accent); }
+.thread-source[data-source="ide"] { background: var(--draft-bg); color: var(--draft-ink); }
 .thread-project { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-sub time, .thread-running { flex: none; }
 .thread-running {
@@ -219,26 +231,27 @@ input, select {
 .appearance-setting label { font-weight: 650; }
 .appearance-setting select { width: auto; min-width: 8em; }
 .desktop-section { display: grid; gap: 7px; border-top: 1px solid var(--line); padding-top: 15px; }
+.desktop-section + .desktop-section { margin-top: 16px; }
 .desktop-section h3 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
 .desktop-action-panel { display: grid; gap: 12px; }
-#desktop-status, .settings-status { color: var(--muted); font-size: 14px; line-height: 1.55; }
+#desktop-status, #agy-desktop-status, .settings-status { color: var(--muted); font-size: 14px; line-height: 1.55; }
 .settings-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .settings-action { min-height: 44px; padding-inline: 6px; white-space: normal; }
-#desktop-restart { --button-bg: #fff0cf; --button-ink: #744200; justify-self: end; min-width: 8em; }
-#desktop-confirm { --button-bg: #a9343c; --button-ink: #fff; }
-:root[data-theme="dark"] #desktop-restart { --button-bg: #44351e; --button-ink: #ffda96; }
-:root[data-theme="dark"] #desktop-confirm { --button-bg: #80313e; --button-ink: #fff1f2; }
-:is(#desktop-restart, #desktop-confirm) {
+#desktop-restart, #agy-desktop-restart { --button-bg: #fff0cf; --button-ink: #744200; justify-self: end; min-width: 8em; }
+#desktop-confirm, #agy-desktop-confirm { --button-bg: #a9343c; --button-ink: #fff; }
+:root[data-theme="dark"] :is(#desktop-restart, #agy-desktop-restart) { --button-bg: #44351e; --button-ink: #ffda96; }
+:root[data-theme="dark"] :is(#desktop-confirm, #agy-desktop-confirm) { --button-bg: #80313e; --button-ink: #fff1f2; }
+:is(#desktop-restart, #desktop-confirm, #agy-desktop-restart, #agy-desktop-confirm) {
   color: var(--button-ink);
   background-color: var(--button-bg);
   border-color: color-mix(in srgb, var(--button-ink) 27%, var(--button-bg));
 }
 @media (hover: hover) {
-  :is(#desktop-restart, #desktop-confirm):hover:not(:disabled) {
+  :is(#desktop-restart, #desktop-confirm, #agy-desktop-restart, #agy-desktop-confirm):hover:not(:disabled) {
     background-color: color-mix(in srgb, var(--button-ink) 8%, var(--button-bg));
   }
 }
-:is(#desktop-restart, #desktop-confirm):active:not(:disabled) {
+:is(#desktop-restart, #desktop-confirm, #agy-desktop-restart, #agy-desktop-confirm):active:not(:disabled) {
   background-color: color-mix(in srgb, var(--button-ink) 14%, var(--button-bg));
 }
 .chat { display: flex; flex-direction: column; }
@@ -289,6 +302,9 @@ input, select {
   background: var(--paper);
   color: var(--muted);
   font-size: 13px;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.35;
 }
 .message-media .message-image { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; border-radius: 6px; }
 .message-media + * { margin-top: .5em; }
@@ -319,7 +335,8 @@ input, select {
 .status { color: var(--muted); font-size: 13px; }
 .status.working { color: var(--accent); font-weight: 650; }
 dialog { width: min(calc(100% - 28px), 416px); padding: 0; border: 1px solid var(--line); border-radius: 16px; color: var(--ink); background: var(--paper); }
-dialog::backdrop { background: var(--backdrop, #172b5366); }
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop { overflow: hidden; overscroll-behavior: contain; background: var(--backdrop, #172b5366); }
 dialog form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 21px; }
 dialog h2 { font-size: 21px; margin-bottom: 3px; }
 .manage-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

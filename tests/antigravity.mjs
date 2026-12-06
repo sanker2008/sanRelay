@@ -11,7 +11,11 @@ import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { request } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
-import { phonePrefix, serveDesktopBridge, takePhoneInput } from '../lib/agy-desktop.mjs';
+import sharp from 'sharp';
+import { desktopBridgeStatus, outsideProjectId, phoneImageHeader, phonePrefix, serveDesktopBridge, takePhoneInput } from '../lib/agy-desktop.mjs';
+import { desktopControl } from '../lib/desktop-control.mjs';
+import { ImageStore } from '../lib/images.mjs';
+import { runtimeFile, writeState } from '../lib/service-control.mjs';
 
 class Agent extends EventEmitter {
   id = randomUUID();
@@ -79,6 +83,31 @@ async function profiles(t) {
   });
   return root;
 }
+
+test('ACP selects an advertised configuration before sending the prompt', async t => {
+  const agent = new Agent();
+  const root = await profiles(t);
+  const config = value => ({ configOptions: [{ id: 'engine', category: 'model', type: 'select',
+    currentValue: value, options: [{ value: 'fast', name: 'Fast' }, { value: 'deep', name: 'Deep' }] }] });
+  const original = agent.call.bind(agent);
+  agent.call = async (method, params) => {
+    if (method === 'session/new') return { sessionId: agent.id, ...config('fast') };
+    if (method === 'session/set_config_option') {
+      assert.deepEqual(params, { sessionId: agent.id, configId: 'engine', value: 'deep' });
+      agent.requests.push({ method });
+      return config('deep');
+    }
+    return original(method, params);
+  };
+  const backend = new Antigravity(process.cwd(), {}, { clients: agent, desktopDir: join(root.path, 'antigravity') });
+  t.after(() => backend.close());
+  await backend.create();
+  assert.equal((await backend.models(agent.id)).current, 'fast');
+  await assert.rejects(backend.send(agent.id, 'bad', [], 'missing'), { status: 400 });
+  assert.equal((await backend.send(agent.id, 'hello', [], 'deep')).modelApplied, true);
+  assert.deepEqual(agent.requests.map(call => call.method), ['session/set_config_option', 'session/prompt']);
+  agent.finish({ stopReason: 'end_turn' });
+});
 
 test('offline CLI history paging and authorized original-ID continuation', async (t) => {
   const agent = new Agent();
@@ -173,6 +202,7 @@ test('local profiles ignore mirrors and nested rows and report legacy history wi
   t.after(() => backend.close());
   const { threads } = await backend.list(10);
   assert.deepEqual(threads.map(({ title }) => title), ['desktop', 'cli', 'legacy log', 'empty']);
+  assert.deepEqual(threads.map(({ source }) => source), ['desktop', 'cli', 'ide', 'ide']);
   assert.equal(threads[0].cwd, process.cwd());
   assert.equal(threads[0].desktop, true);
   await assert.rejects(backend.read(legacy), { status: 409, code: 'agy_history_unavailable' });
@@ -231,6 +261,13 @@ test('native desktop receives both turns on the same ID and reopens from disk af
       resources: [{ gitFolder: { folderUri: pathToFileURL(cwd).href } }],
     } }));
   }
+  const sidecarInternal = randomUUID();
+  await writeFile(join(root.path, sidecarInternal + '.json'), JSON.stringify({
+    id: sidecarInternal, name: 'swarm/swarm_board', sidecar: { sidecarId: 'swarm/swarm_board' },
+  }));
+  await writeFile(join(root.path, 'default-cli-project.json'), JSON.stringify({
+    id: 'default-cli-project', name: 'CLI Project',
+  }));
   const calls = [];
   const guards = [];
   const desktopSession = async (...args) => { calls.push(args); return desktop.id; };
@@ -239,15 +276,17 @@ test('native desktop receives both turns on the same ID and reopens from disk af
     boundProject: async () => second, permitNetwork: async ({ scope }) => { guards.push(scope); },
   });
   t.after(() => backend.close());
-  assert.deepEqual((await backend.projects()).map(p => p.name), ['Beta']);
-  await assert.rejects(backend.create(cwd, first, 'wrong project'), { status: 409 });
-  await assert.rejects(backend.create(cwd, randomUUID()), { status: 409 });
-  await assert.rejects(backend.create(cwd, second), { status: 400 });
-  const created = await backend.create(cwd, second, 'hello');
-  assert.equal(created.id, 'agy-' + desktop.id);
-  assert.deepEqual(calls, [['create', second, 'hello']]);
+  assert.deepEqual((await backend.projects()).map(p => [p.name, p.bound]), [['Beta', true], ['Alpha', false]]);
+  await assert.rejects(backend.create(cwd, randomUUID(), 'unknown project'), { status: 409 });
+  const emptyDesktop = await backend.create(cwd, second);
+  assert.equal(emptyDesktop.id, 'agy-' + desktop.id);
+  assert.equal(emptyDesktop.source, 'desktop');
+  assert.equal(emptyDesktop.title, '新会话');
+  assert.deepEqual((await backend.read(desktop.id)).turns, []);
+  await backend.send(desktop.id, 'hello');
+  assert.deepEqual(calls, [['create', second, ''], ['message', desktop.id, 'hello']]);
   await assert.rejects(backend.send(desktop.id, 'early duplicate'), { status: 409 });
-  assert.deepEqual(guards, ['desktop']);
+  assert.deepEqual(guards, ['desktop', 'desktop']);
   await desktopStore.save(desktop.id);
   const steps = [
     { step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\nhello\n</USER_REQUEST>\n<ADDITIONAL_METADATA>private</ADDITIONAL_METADATA>' },
@@ -267,20 +306,27 @@ test('native desktop receives both turns on the same ID and reopens from disk af
   assert.equal(backend.run(desktop.id).status, 'inProgress');
   const desktopStatus = async () => (await backend.list(10)).threads.find(thread => thread.id === 'agy-' + desktop.id)?.status;
   assert.equal(await desktopStatus(), 'active');
+  await assert.rejects(backend.send(desktop.id, 'stale', [], undefined, 'step-0'), { status: 409 });
+  await backend.send(desktop.id, 'supplement', [], undefined, backend.run(desktop.id).turnId);
+  assert.deepEqual(calls.at(-1), ['message', desktop.id, 'supplement']);
+  steps.push({ step_index: 4, type: 'USER_INPUT', content: 'supplement' });
+  await persist();
+  await backend.follow(desktop.id);
+  assert.deepEqual(backend.run(desktop.id).messages.map(message => message.text), ['supplement']);
   await desktopStore.save(desktop.id, { status: 'CASCADE_RUN_STATUS_IDLE' });
   assert.equal(await desktopStatus(), 'idle');
   assert.equal(backend.run(desktop.id).status, 'completed');
   await backend.send(desktop.id, 'native user input');
-  steps.push({ step_index: 4, type: 'USER_INPUT', content: '<USER_REQUEST>\nnative user input\n</USER_REQUEST>' },
-    { step_index: 5, type: 'SYSTEM_MESSAGE', content: '请处理本轮从配对手机发来的用户消息。' },
-    { step_index: 6, type: 'PLANNER_RESPONSE', content: 'third answer' });
+  steps.push({ step_index: 5, type: 'USER_INPUT', content: '<USER_REQUEST>\nnative user input\n</USER_REQUEST>' },
+    { step_index: 6, type: 'SYSTEM_MESSAGE', content: '请处理本轮从配对手机发来的用户消息。' },
+    { step_index: 7, type: 'PLANNER_RESPONSE', content: 'third answer' });
   await persist();
   await backend.follow(desktop.id);
   assert.deepEqual(backend.run(desktop.id).messages.map(message => message.text), ['native user input', 'third answer']);
   assert.throws(() => backend.interrupt(desktop.id), { status: 409 });
   assert.deepEqual(desktop.requests, []);
   assert.deepEqual(cli.requests, []);
-  assert.deepEqual(guards, ['desktop', 'desktop', 'desktop']);
+  assert.deepEqual(guards, ['desktop', 'desktop', 'desktop', 'desktop', 'desktop']);
   const reopened = new Antigravity(cwd, {}, {
     clients: desktop, projectsDir: root.path, desktop: desktopSession, desktopDir: desktopStore.directory, boundProject: async () => second,
   });
@@ -337,18 +383,8 @@ test('desktop sidecar uses agentapi and refuses requests outside its configured 
   await config(projectId);
   const received = [];
   const connectionFile = join(dir, 'connection.json');
-  const hook = (conversationId, invocationNum = 0) => takePhoneInput({
-    hookEventName: 'PreInvocation', conversationId, invocationNum,
-  }, connectionFile);
   const bridge = await serveDesktopBridge(dir, async (...args) => {
     received.push(args);
-    if (args[0] === 'send-message') {
-      assert.equal(args[2], id);
-      assert.deepEqual(await hook(randomUUID()), {});
-      assert.deepEqual(await hook(id, 1), {});
-      assert.deepEqual(await hook(id), { injectSteps: [{ userMessage: '手机\n下一条' }] });
-      assert.deepEqual(await hook(id), {});
-    }
     return JSON.stringify({ conversationId: id });
   });
   t.after(() => new Promise(resolve => bridge.close(resolve)));
@@ -362,22 +398,275 @@ test('desktop sidecar uses agentapi and refuses requests outside its configured 
     });
   }
   assert.deepEqual(await post('/create', 'wrong', { id: projectId }), [403, '']);
+  assert.deepEqual(await post('/shutdown', 'wrong', {}), [403, '']);
   assert.deepEqual(await post('/delete', key, { id }), [404, '']);
   assert.deepEqual(await post('/status', key, { id }), [404, '']);
   assert.deepEqual(await post('/create', key, { id: projectId }), [400, '']);
   assert.deepEqual(await post('/create', key, { id, title: 'wrong project' }), [409, '']);
+  assert.deepEqual(await post('/create', key, { id: outsideProjectId, title: 'no multi' }), [409, '']);
   assert.deepEqual(await post('/create', key, { id: projectId, title: '--首条消息' }), [200, id]);
+  assert.deepEqual(await post('/create', key, { id: projectId, title: 'chosen', model: 'pro' }), [200, id]);
+  assert.deepEqual(await post('/create', key, { id: projectId, title: 'bad', model: '--other' }), [400, '']);
   await config(id);
   assert.deepEqual(await post('/create', key, { id: projectId, title: 'stale binding' }), [409, '']);
   assert.deepEqual(await post('/create', key, { id, title: 'changed binding' }), [409, '']);
   assert.deepEqual(await post('/message', key, { id, title: 'next' }), [409, '']);
   await config(projectId);
-  assert.deepEqual(await post('/user-input', 'wrong', { id }), [403, '']);
-  assert.deepEqual(await post('/message', key, { id, title: 'next' }), [424, '']);
-  await writeFile(join(root, 'hooks.json'), JSON.stringify({ 'codex-link-phone-input': {} }));
+  assert.deepEqual(await post('/message', key, { id, title: '' }), [400, '']);
   assert.deepEqual(await post('/message', key, { id, title: '手机\n下一条' }), [200, id]);
   assert.deepEqual(received, [
     ['new-conversation', '--title=--首条消息', '--', '--首条消息'],
-    ['send-message', '--title=配对手机', id, '请处理本轮从配对手机发来的用户消息。'],
+    ['new-conversation', '--model=pro', '--title=chosen', '--', 'chosen'],
+    ['send-message', '--as-user', '--', id, '手机\n下一条'],
   ]);
+});
+
+test('CLI sessions accept custom directories and multi-project desktop bridge creates in any desktop project', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'clink-agy-multi-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const customDir = join(root, 'custom-dir');
+  await mkdir(customDir, { recursive: true });
+  const cli = new Agent();
+  const ungroupedDesktopId = randomUUID();
+  const desktopCalls = [];
+  const backend = new Antigravity(process.cwd(), {}, {
+    clients: cli, projectsDir: join(root, 'projects'), desktopDir: join(root, 'antigravity'),
+    desktop: async (...args) => { desktopCalls.push(args); return ungroupedDesktopId; },
+  });
+  t.after(() => backend.close());
+  const customThread = await backend.create(`"${customDir}"`);
+  assert.equal(customThread.cwd, customDir);
+  assert.equal(cli.requests.at(-1).params.cwd, customDir);
+  await assert.rejects(backend.create('relative/path'), { status: 400 });
+  await assert.rejects(backend.create(join(root, 'does-not-exist')), { status: 400 });
+  const ungroupedThread = await backend.create(undefined, outsideProjectId);
+  assert.equal(ungroupedThread.id, 'agy-' + ungroupedDesktopId);
+  assert.equal(ungroupedThread.cwd, '');
+  assert.equal(ungroupedThread.source, 'desktop');
+  assert.equal(ungroupedThread.desktop, true);
+  assert.deepEqual(desktopCalls, [['create', outsideProjectId, '']]);
+
+  const boundId = randomUUID(), otherId = randomUUID(), createdId = randomUUID();
+  const sidecarDir = join(root, 'sidecars', 'codex-link-desktop');
+  const projectsDir = join(root, 'projects');
+  await mkdir(sidecarDir, { recursive: true });
+  await mkdir(projectsDir, { recursive: true });
+  await writeFile(join(root, 'config.json'), JSON.stringify({
+    sidecars: { 'codex-link-desktop': { enabled: true, projectId: boundId } },
+  }));
+  await writeFile(join(projectsDir, otherId + '.json'), JSON.stringify({ id: otherId, name: 'Other Project' }));
+  const createdCalls = [];
+  const bridge = await serveDesktopBridge(sidecarDir, async () => assert.fail('unexpected agentApi call'), async (payload) => {
+    createdCalls.push(payload);
+    return createdId;
+  });
+  t.after(() => new Promise(resolve => bridge.close(resolve)));
+  const conn = JSON.parse(await readFile(join(sidecarDir, 'connection.json'), 'utf8'));
+  assert.equal(conn.multiProject, true);
+  assert.deepEqual(await desktopBridgeStatus(join(sidecarDir, 'connection.json'), join(root, 'config.json')),
+    { boundProjectId: boundId, connected: true, multiProject: true });
+  function post(path, payload) {
+    return new Promise((resolve, reject) => {
+      const r = request({ socketPath: conn.socketPath, path, method: 'POST', headers: { 'X-Codex-Link-Key': conn.key } }, res => {
+        let data = ''; res.on('data', chunk => { data += chunk; }); res.on('end', () => resolve([res.statusCode, data]));
+      });
+      r.on('error', reject); r.end(JSON.stringify(payload));
+    });
+  }
+  assert.deepEqual(await post('/create', { id: otherId, title: 'hello other', model: 'flash' }), [200, createdId]);
+  assert.deepEqual(await post('/create', { id: otherId }), [200, createdId]);
+  assert.deepEqual(await post('/create', { id: outsideProjectId, model: 'pro' }), [200, createdId]);
+  assert.deepEqual(await post('/create', { id: randomUUID(), title: 'unknown project' }), [409, '']);
+  assert.deepEqual(createdCalls, [
+    { projectId: otherId, title: 'hello other', model: 'flash' },
+    { projectId: otherId, title: '', model: undefined },
+    { projectId: undefined, title: '', model: 'pro' },
+  ]);
+  await new Promise(resolve => bridge.close(resolve));
+  assert.deepEqual(await desktopBridgeStatus(join(sidecarDir, 'connection.json'), join(root, 'config.json')),
+    { boundProjectId: boundId, connected: false, multiProject: false });
+});
+
+test('desktopControl exposes independent Antigravity start and restart jobs', async t => {
+  const port = 58000 + Math.floor(Math.random() * 5000);
+  const cleanupFiles = [
+    runtimeFile('desktop-action', port),
+    runtimeFile('desktop-result', port),
+    runtimeFile('agy-desktop-action', port),
+    runtimeFile('agy-desktop-result', port),
+  ];
+  t.after(async () => {
+    for (const file of cleanupFiles) await rm(file, { force: true });
+  });
+  const launched = [];
+  const control = desktopControl(port, '127.0.0.1', (...args) => launched.push(args));
+  assert.deepEqual(control('GET', '/api/desktop/antigravity'), [200, { state: 'idle' }]);
+  const [status, job] = control('POST', '/api/desktop/antigravity/start');
+  assert.equal(status, 202);
+  assert.equal(job.state, 'running');
+  assert.equal(job.action, 'start');
+  assert.equal(launched.length, 1);
+  assert.deepEqual(launched[0].slice(2), ['start', job.id, 'antigravity']);
+  assert.equal(control('GET', '/api/desktop/antigravity')[1].state, 'running');
+  writeState(runtimeFile('agy-desktop-result', port), { id: job.id, code: 0 });
+  const [, done] = control('GET', '/api/desktop/antigravity');
+  assert.equal(done.state, 'done');
+  assert.match(done.message, /Antigravity/);
+  const [restartStatus, restartJob] = control('POST', '/api/desktop/antigravity/restart');
+  assert.equal(restartStatus, 202);
+  assert.equal(restartJob.action, 'restart');
+  assert.deepEqual(launched[1].slice(2), ['restart', restartJob.id, 'antigravity']);
+});
+
+test('desktop sessions store uploaded images locally and parse them back from transcript', async t => {
+  const root = await profiles(t);
+  const desktopStore = await profileStore(root, 'antigravity');
+  const imageStore = new ImageStore(join(root.path, 'images'));
+  const pngBuffer = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'blue' } }).png().toBuffer();
+  const stored = imageStore.store('data:image/png;base64,' + pngBuffer.toString('base64'));
+  assert.ok(stored?.path);
+  assert.equal(imageStore.filePath(stored.src), stored.path);
+
+  const id = randomUUID();
+  await desktopStore.save(id, { title: '新会话', steps: 0 });
+  const calls = [];
+  const backend = new Antigravity(process.cwd(), imageStore, {
+    clients: [], projectsDir: root.path, desktopDir: desktopStore.directory,
+    desktop: async (...args) => { calls.push(args); return id; },
+  });
+  t.after(() => backend.close());
+
+  await backend.send(id, '', [stored]);
+  assert.equal(calls[0][0], 'message');
+  assert.equal(calls[0][1], id);
+  assert.equal(calls[0][2], phoneImageHeader + '\n- ' + stored.path);
+  assert.deepEqual(backend.run(id).messages[0].images, [stored.src]);
+  assert.equal(backend.run(id).messages[0].text, '');
+
+  const steps = [
+    { step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\n' + calls[0][2] + '\n</USER_REQUEST>' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', content: 'saw image' },
+  ];
+  await desktopStore.transcript(id, steps);
+  await backend.follow(id);
+  const firstRead = await backend.read(id);
+  assert.equal(firstRead.turns[0].messages[0].text, '');
+  assert.deepEqual(firstRead.turns[0].messages[0].images, [stored.src]);
+
+  await backend.send(id, '看图', [stored]);
+  assert.equal(calls[1][2], '看图\n\n' + phoneImageHeader + '\n- ' + stored.path);
+  steps.push(
+    { step_index: 2, type: 'USER_INPUT', content: '<USER_REQUEST>\n' + calls[1][2] + '\n</USER_REQUEST>' },
+    { step_index: 3, type: 'PLANNER_RESPONSE', content: 'got caption and image' },
+  );
+  await desktopStore.transcript(id, steps);
+  await backend.follow(id);
+  const secondRead = await backend.read(id);
+  assert.equal(secondRead.turns[1].messages[0].text, '看图');
+  assert.deepEqual(secondRead.turns[1].messages[0].images, [stored.src]);
+});
+
+test('extracts Antigravity USER_INPUT.media, truncated transcript_full, GENERATE_IMAGE, PLANNER_RESPONSE links, and ACP image chunks', async t => {
+  const root = await profiles(t);
+  const desktopStore = await profileStore(root, 'antigravity');
+  const cli = new Agent();
+  const imageStore = new ImageStore(join(root.path, 'images'));
+  const id = randomUUID();
+  const ws1 = join(root.path, 'ws1');
+  const ws2 = join(root.path, 'ws2');
+  await mkdir(ws1, { recursive: true });
+  await mkdir(ws2, { recursive: true });
+
+  const jpegBytes = await sharp({ create: { width: 4, height: 4, channels: 3, background: 'red' } }).jpeg().toBuffer();
+  const pngBytes = await sharp({ create: { width: 4, height: 4, channels: 3, background: 'green' } }).png().toBuffer();
+  const uploadedDir = join(desktopStore.directory, 'brain', id, '.user_uploaded');
+  await mkdir(uploadedDir, { recursive: true });
+  const uploadedJpg = join(uploadedDir, 'media_1.jpg');
+  const genStandalone = join(desktopStore.directory, 'brain', id, 'gen_standalone.png');
+  const genEmbedded = join(desktopStore.directory, 'brain', id, 'gen_embedded.png');
+  const ws2Image = join(ws2, 'second-root.png');
+  await writeFile(uploadedJpg, jpegBytes);
+  await writeFile(genStandalone, pngBytes);
+  await writeFile(genEmbedded, pngBytes);
+  await writeFile(ws2Image, pngBytes);
+
+  const encodedWs2 = process.platform === 'win32'
+    ? 'file:///' + ws2[0].toLowerCase() + '%3A' + ws2.slice(2).replaceAll('\\', '%5C')
+    : pathToFileURL(ws2).href;
+  const upsertWorkspaces = JSON.stringify([pathToFileURL(ws1).href, encodedWs2]);
+  await desktopStore.save(id, { title: '多图会话', cwd: pathToFileURL(ws1).href });
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(join(desktopStore.directory, 'conversation_summaries.db'));
+  db.prepare('UPDATE conversation_summaries SET workspace_uris = ? WHERE conversation_id = ?').run(upsertWorkspaces, id);
+  db.close();
+
+  const fullSteps = [
+    {
+      step_index: 0,
+      type: 'USER_INPUT',
+      content: '<USER_REQUEST>\n看这张上传图\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe user has uploaded 1 image(s):\n- ' + uploadedJpg + '\n</ADDITIONAL_METADATA>',
+      media: [{ mime_type: 'image/png', uri: uploadedJpg }],
+    },
+    {
+      step_index: 1,
+      type: 'GENERATE_IMAGE',
+      content: 'Generated image is saved at ' + genStandalone + '.\n\nDo not output the path.',
+    },
+    {
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      content: '这是说明和图：\n\n![ws2](second-root.png)',
+    },
+    {
+      step_index: 3,
+      type: 'USER_INPUT',
+      content: '<USER_REQUEST>\n再画一张\n</USER_REQUEST>',
+    },
+    {
+      step_index: 4,
+      type: 'GENERATE_IMAGE',
+      content: 'Generated image is saved at ' + genEmbedded + '.',
+    },
+    {
+      step_index: 5,
+      type: 'PLANNER_RESPONSE',
+      content: '已嵌入：[gen_embedded.png](' + pathToFileURL(genEmbedded).href + ') 和 ![win](' + genStandalone + ')',
+    },
+  ];
+  const compactSteps = fullSteps.map((row) => row.step_index === 0
+    ? { step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\n看这张上传图\n</USER_REQUEST>', truncated_fields: ['media', 'content'] }
+    : row);
+  await desktopStore.transcript(id, compactSteps);
+  await writeFile(
+    join(desktopStore.directory, 'brain', id, '.system_generated', 'logs', 'transcript_full.jsonl'),
+    fullSteps.map((row) => JSON.stringify(row)).join('\n'),
+  );
+
+  const backend = new Antigravity(ws1, imageStore, { clients: [cli], projectsDir: root.path, desktopDir: desktopStore.directory });
+  t.after(() => backend.close());
+  const read = await backend.read(id);
+  assert.equal(read.turns.length, 2);
+  assert.match(read.turns[0].messages[0].images[0], /^\/api\/images\/[a-f0-9]{64}\.jpeg$/);
+  // Turn 0 has user + standalone GENERATE_IMAGE + PLANNER_RESPONSE (with ws2 relative image).
+  assert.equal(read.turns[0].messages.length, 3);
+  assert.match(read.turns[0].messages[1].images[0], /^\/api\/images\/[a-f0-9]{64}\.png$/);
+  assert.match(read.turns[0].messages[2].imageSources['second-root.png'], /^\/api\/images\/[a-f0-9]{64}\.png$/);
+
+  // Turn 1 deduplicates step 4 GENERATE_IMAGE because step 5 PLANNER_RESPONSE embeds it.
+  assert.equal(read.turns[1].messages.length, 2);
+  assert.equal(Object.keys(read.turns[1].messages[1].imageSources).length, 2);
+
+  // ACP CLI streaming with Markdown image & mismatched MIME image chunk.
+  const created = await backend.create(ws1);
+  const acpId = created.id.slice(4);
+  await backend.send(acpId, 'hi', []);
+  cli.chunk('agent', '看 ![图](' + ws2Image + ')');
+  cli.emit('update', {
+    sessionId: acpId,
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'image', mimeType: 'image/png', data: jpegBytes.toString('base64') } },
+  });
+  const acpMsg = backend.run(acpId).messages.at(-1);
+  assert.match(Object.values(acpMsg.imageSources)[0], /^\/api\/images\/[a-f0-9]{64}\.png$/);
+  assert.match(acpMsg.images[0], /^\/api\/images\/[a-f0-9]{64}\.jpeg$/);
+  cli.finish({ stopReason: 'end_turn' });
 });
