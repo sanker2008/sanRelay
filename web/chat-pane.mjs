@@ -773,6 +773,39 @@ export function mountChatPane(root, provider, api, navigate) {
     const events = new EventSource('./api/events?id=' + id + '&incremental=1');
     state.events = events;
     const current = () => selection === state.selection && state.events === events;
+    let historyPending = false;
+    let historyReading = false;
+    let historySyncError;
+    const refreshObservedHistory = async () => {
+      if (!current()) return;
+      if (historyReading) return;
+      historyReading = true;
+      try {
+        while (historyPending && current()) {
+          historyPending = false;
+          await readLatest(id, selection, true);
+          if (current() && historySyncError && $('chat-error').textContent === historySyncError) {
+            $('chat-error').textContent = '';
+          }
+          historySyncError = undefined;
+        }
+      } catch (error) {
+        if (current()) {
+          historyPending = true;
+          historySyncError = historyError(error);
+          $('chat-error').textContent = historySyncError;
+        }
+      } finally {
+        historyReading = false;
+      }
+    };
+    events.addEventListener('history', () => {
+      historyPending = true;
+      void refreshObservedHistory();
+    });
+    events.addEventListener('heartbeat', () => {
+      if (historyPending) void refreshObservedHistory();
+    });
     const update = (run) => {
       const previous = state.run;
       setThreadRun(run);

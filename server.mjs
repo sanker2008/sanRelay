@@ -133,6 +133,11 @@ function changed(id) {
 }
 conversations.on('changed', changed);
 antigravity.on('changed', changed);
+conversations.on('historyChanged', (id) => {
+  for (const stream of streams) {
+    if (stream.id === id) stream.needsHistory = !writeEvent(stream, 'history', null);
+  }
+});
 
 const heartbeat = setInterval(() => {
   for (const stream of streams) writeEvent(stream, 'heartbeat', null);
@@ -289,9 +294,11 @@ async function handle(req, res) {
       if (!agy && ![...streams].some((other) => other.id === id)) void conversations.release(id).catch(() => {});
     });
     res.on('drain', () => {
-      if (!stream.needsRun) return;
-      stream.needsRun = false;
-      writeRun(stream);
+      if (stream.needsHistory) stream.needsHistory = !writeEvent(stream, 'history', null);
+      if (stream.needsRun) {
+        stream.needsRun = false;
+        writeRun(stream);
+      }
     });
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'X-Accel-Buffering': 'no' });
     res.write('retry: 1500\n\n');
@@ -424,6 +431,7 @@ function stop() {
   web.close();
   for (const { res } of streams) res.end();
   antigravity.close();
+  conversations.close();
   codex.close();
   server.close();
 }
