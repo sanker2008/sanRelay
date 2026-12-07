@@ -546,10 +546,11 @@ dialog h2 { font-size: 21px; margin-bottom: 3px; }
     }
   }
   .list-tools .tabs { background: transparent; }
-  .list-tools .tab { min-width: 44px; min-height: 44px; padding-inline: 8px; }
+  .list-tools .tab { min-width: 44px; min-height: 44px; padding-inline: 8px; color: var(--ink); }
   .list-tools .tab[aria-pressed="true"] {
-    border-color: transparent;
-    background: color-mix(in srgb, var(--accent-soft) 72%, transparent);
+    border-color: var(--accent);
+    background: #174a91;
+    color: #fff;
     box-shadow: none;
   }
   .list-tools .recent-limit, .list-tools [data-ui="refresh"] {

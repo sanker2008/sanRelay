@@ -314,7 +314,9 @@ async function handle(req, res) {
     if (req.method === 'GET') {
       const limit = Number(url.searchParams.get('limit') ?? 20);
       if (!recentLimits.includes(limit)) throw new HttpError(400, '请选择受支持的会话数量。');
-      return json(res, 200, await antigravity.list(limit));
+      const source = url.searchParams.get('source');
+      if (source !== null && !['desktop', 'cli'].includes(source)) throw new HttpError(400, '请选择桌面或 CLI。');
+      return json(res, 200, await antigravity.list(limit, source));
     }
     const { cwd, projectId, firstMessage, model } = await body(req);
     return json(res, 201, { thread: await antigravity.create(

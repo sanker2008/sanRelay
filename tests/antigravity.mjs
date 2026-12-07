@@ -205,6 +205,10 @@ test('local profiles ignore mirrors and nested rows and report legacy history wi
   assert.deepEqual(threads.map(({ source }) => source), ['desktop', 'cli', 'ide', 'ide']);
   assert.equal(threads[0].cwd, process.cwd());
   assert.equal(threads[0].desktop, true);
+  await cliStore.save(desktop.id, { title: 'newer CLI copy', updatedAt: '2026-11-03' });
+  assert.deepEqual((await backend.list(1, 'desktop')).threads.map(t => t.id), ['agy-' + desktop.id]);
+  assert.deepEqual((await backend.list(1, 'cli')).threads.map(t => t.id), ['agy-' + cli.id]);
+  assert.deepEqual((await backend.list(10, 'cli')).threads.map(t => t.source), ['cli', 'ide', 'ide']);
   await assert.rejects(backend.read(legacy), { status: 409, code: 'agy_history_unavailable' });
   await assert.rejects(backend.read(cli.id), { status: 409, code: 'agy_history_unavailable' });
   assert.deepEqual((await backend.read(empty)).turns, []);

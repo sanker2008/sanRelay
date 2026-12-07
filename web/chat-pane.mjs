@@ -266,6 +266,32 @@ export function mountChatPane(root, provider, api, navigate) {
   $('agent-name').textContent = agent;
   $('new-dialog').querySelector('h2').textContent = '新建 ' + agent + ' 会话';
   $('archived').hidden = isAgy;
+  $('recent').hidden = isAgy;
+  let listSource = 'desktop';
+  const sourcePreference = 'codex-link.agy-list-source';
+  if (isAgy) {
+    try { if (localStorage.getItem(sourcePreference) === 'cli') listSource = 'cli'; } catch {}
+    for (const source of ['desktop', 'cli']) {
+      const button = $(source + '-source');
+      button.hidden = false;
+      button.setAttribute('aria-pressed', String(source === listSource));
+      button.addEventListener('click', () => {
+        if (source === listSource) return;
+        setListSource(source);
+        void refreshList().catch(() => {});
+      });
+    }
+  }
+
+  function setListSource(source) {
+    listSource = source;
+    try { localStorage.setItem(sourcePreference, source); } catch {}
+    for (const kind of ['desktop', 'cli']) {
+      $(kind + '-source').setAttribute('aria-pressed', String(source === kind));
+    }
+    state.threads = [];
+    $('list-error').textContent = '';
+  }
   let connected = false;
   let paused = false;
 
@@ -336,7 +362,7 @@ export function mountChatPane(root, provider, api, navigate) {
 
   function sourceBadge(thread) {
     if (!isAgy) return null;
-    const kind = thread.source || (thread.desktop ? 'desktop' : 'cli');
+    const kind = thread.desktop ? 'desktop' : thread.source;
     const labels = { desktop: '桌面', cli: 'CLI', ide: 'IDE' };
     if (!Object.hasOwn(labels, kind)) return null;
     return { kind, label: labels[kind] };
@@ -380,7 +406,8 @@ export function mountChatPane(root, provider, api, navigate) {
     if (background && listPending) return;
     listPending = true;
     const seq = ++state.refreshing;
-    const path = listPath + '?' + (state.archived ? 'archived=1' : 'limit=' + recentLimit.value);
+    const path = listPath + '?' + (state.archived ? 'archived=1' : 'limit=' + recentLimit.value) +
+      (isAgy ? '&source=' + listSource : '');
     if (!background && !state.threads.length) {
       $('threads').replaceChildren(element('p', 'empty', '正在读取会话…'));
     }
@@ -1017,7 +1044,8 @@ export function mountChatPane(root, provider, api, navigate) {
     select.selectedIndex = 0;
     try {
       const previous = localStorage.getItem('codex-link.agy-project');
-      if (previous === '' || previous === outsideProjectValue) select.value = previous;
+      if (listSource === 'cli') select.value = '';
+      else if (previous === outsideProjectValue) select.value = previous;
       else if (projects.some(p => p.id === previous)) select.value = previous;
     } catch {}
   }
@@ -1239,6 +1267,7 @@ export function mountChatPane(root, provider, api, navigate) {
         } catch {}
       }
       $('new-dialog').close();
+      if (isAgy) setListSource(projectId ? 'desktop' : 'cli');
       if (state.archived) await switchList(false);
       else void refreshList().catch(() => {});
       await openThread(thread);
