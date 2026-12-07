@@ -142,11 +142,11 @@ function showApp() {
 
 function setComputerName(name) {
   computerName = name;
-  $('connected-computer').textContent = name || 'Codex Link';
+  $('connected-computer').textContent = name || 'sanRelay';
   $('connected-computer').title = name;
   $('desktop-computer-heading').textContent = name ? '电脑上的 Codex · ' + name : '电脑上的 Codex';
   $('agy-desktop-heading').textContent = name ? '电脑上的 Antigravity · ' + name : '电脑上的 Antigravity';
-  document.title = name ? name + ' · Codex Link' : 'Codex Link';
+  document.title = name ? name + ' · sanRelay' : 'sanRelay';
 }
 
 function heartbeat() {
@@ -238,7 +238,7 @@ async function checkDesktop(action, polling = false) {
   } catch (error) {
     if (watch !== desktopWatch) return;
     if (error.status && error.status < 500) {
-      desktopView(error.status === 404 ? '请更新电脑上的 Codex Link。' : error.message, 'busy');
+      desktopView(error.status === 404 ? '请更新电脑上的 sanRelay。' : error.message, 'busy');
       return;
     }
     desktopView('暂时无法确认电脑状态，正在重新连接…', 'busy');
@@ -280,7 +280,7 @@ async function checkAgyDesktop(action, polling = false) {
             ? 'Antigravity 已连接，可直接新建和续聊桌面项目。'
             : info.desktop.boundProjectId
               ? 'Antigravity 未运行时，重启也会启动它。'
-              : '桌面会话组件尚未连接。Antigravity 未运行时重启会启动它，请在 Automations 中启用「Codex Link 桌面会话」。';
+              : '桌面会话组件尚未连接。Antigravity 未运行时重启会启动它，请在 Automations 中启用「sanRelay 桌面会话」。';
         }
       }
       agyDesktopView(message || 'Antigravity 未运行时，重启也会启动它。', 'ready');
@@ -293,7 +293,7 @@ async function checkAgyDesktop(action, polling = false) {
   } catch (error) {
     if (watch !== agyDesktopWatch) return;
     if (error.status && error.status < 500) {
-      agyDesktopView(error.status === 404 ? '请更新并重启电脑上的 Codex Link。' : error.message, 'busy');
+      agyDesktopView(error.status === 404 ? '请更新并重启电脑上的 sanRelay。' : error.message, 'busy');
       return;
     }
     agyDesktopView('暂时无法确认 Antigravity 状态，正在重新连接…', 'busy');

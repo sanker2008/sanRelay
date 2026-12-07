@@ -375,8 +375,8 @@ internal sealed partial class ControlPanel
                     if (response.StatusCode != HttpStatusCode.OK)
                         throw new InvalidOperationException("中继入口返回 HTTP " + (int)response.StatusCode + "，请检查地址和反向代理。");
                     string page = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    if (!page.Contains("Codex Link") || !page.Contains("./pair.js"))
-                        throw new InvalidOperationException("地址可达，但未识别到 Codex Link 配对页。");
+                    if (!page.Contains("sanRelay") || !page.Contains("./pair.js"))
+                        throw new InvalidOperationException("地址可达，但未识别到 sanRelay 配对页。");
                 }
             }
         }
@@ -425,15 +425,15 @@ internal sealed partial class ControlPanel
             note.ForeColor = Muted;
             var startup = new CheckBox {
                 Cursor = Cursors.Hand,
-                Text = "登录 Windows 后自动启动 Codex Link（托盘）", AutoCheck = false,
+                Text = "登录 Windows 后自动启动 sanRelay（托盘）", AutoCheck = false,
                 ForeColor = Ink, BackColor = Color.Transparent
             };
             startup.SetBounds(16, 276, 435, 30);
             surface.Controls.Add(startup);
             const string runPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
             const string approvalPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-            const string entry = "Codex Link";
-            string command = "\"" + Path.Combine(Path.GetDirectoryName(runtime), "Codex Link.exe") + "\" --tray";
+            const string entry = "sanRelay";
+            string command = "\"" + Path.Combine(Path.GetDirectoryName(runtime), "sanRelay.exe") + "\" --tray";
             Action readStartup = () => {
                 using (var run = Registry.CurrentUser.OpenSubKey(runPath))
                 using (var approval = Registry.CurrentUser.OpenSubKey(approvalPath))
@@ -463,7 +463,7 @@ internal sealed partial class ControlPanel
                     }
                     readStartup();
                     note.ForeColor = Online;
-                    note.Text = startup.Checked ? "已开启。下次登录后，Codex Link 将在系统托盘运行。" : "已关闭 Codex Link 开机启动。";
+                    note.Text = startup.Checked ? "已开启。下次登录后，sanRelay 将在系统托盘运行。" : "已关闭 sanRelay 开机启动。";
                 }
                 catch (Exception err) { note.ForeColor = Error; note.Text = err.Message; }
             };
@@ -474,7 +474,7 @@ internal sealed partial class ControlPanel
             install.LinkClicked += (sender, args) =>
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://openai.com/codex/") { UseShellExecute = true });
 
-            const string projectUrl = "https://github.com/sanker2008/Codex-Link";
+            const string projectUrl = "https://github.com/sanker2008/sanRelay";
             var project = new Button {
                 Text = "By San", AccessibleName = "By San，打开 GitHub 项目",
                 TextImageRelation = TextImageRelation.ImageBeforeText, ForeColor = Muted,
@@ -501,7 +501,7 @@ internal sealed partial class ControlPanel
             };
             project.MouseLeave += (sender, args) => project.ResetFont();
             var projectTip = new ToolTip();
-            projectTip.SetToolTip(project, "在 GitHub 上查看 Codex Link");
+            projectTip.SetToolTip(project, "在 GitHub 上查看 sanRelay");
             project.Disposed += (sender, args) => {
                 projectTip.Dispose();
                 if (hoverFont != null) hoverFont.Dispose();

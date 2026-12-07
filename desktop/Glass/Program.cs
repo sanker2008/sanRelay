@@ -57,7 +57,7 @@ public sealed partial class GlassApp : Application
         using var markup = Assembly.GetExecutingAssembly().GetManifestResourceStream("Glass.Panel.xaml")
             ?? throw new InvalidOperationException("Missing panel markup");
         root = (Grid)XamlReader.Load(new StreamReader(markup).ReadToEnd());
-        window = new Window { Title = "Codex Link", ExtendsContentIntoTitleBar = true, Content = root };
+        window = new Window { Title = "sanRelay", ExtendsContentIntoTitleBar = true, Content = root };
         if (Microsoft.UI.Composition.SystemBackdrops.DesktopAcrylicController.IsSupported())
             window.SystemBackdrop = new SilverBackdrop();
         else

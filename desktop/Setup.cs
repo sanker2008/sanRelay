@@ -51,12 +51,12 @@ internal static class Setup {
             string app = Path.Combine(target, "Codex Link.exe");
             var programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-            dynamic shortcut = shell.CreateShortcut(Path.Combine(programs, "Codex Link.lnk"));
+            dynamic shortcut = shell.CreateShortcut(Path.Combine(programs, "sanRelay.lnk"));
             shortcut.TargetPath = app; shortcut.WorkingDirectory = target; shortcut.Save();
             if (!quiet) Process.Start(app);
             return 0;
         } catch (Exception ex) {
-            if (!quiet) MessageBox.Show("请关闭已安装的 Codex Link 及其服务后再试。\n" + ex.Message, "安装失败");
+            if (!quiet) MessageBox.Show("请关闭已安装的 sanRelay 及其服务后再试。\n" + ex.Message, "安装失败");
             return 1;
         } finally { if (Directory.Exists(staging)) Directory.Delete(staging,true); }
     }

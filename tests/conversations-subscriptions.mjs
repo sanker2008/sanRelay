@@ -69,6 +69,30 @@ test('idle transcript browsing never resumes a runtime and detects same-second s
   assert.equal(count('thread/turns/list'), 0, 'polling does not load message bodies');
 });
 
+test('steer before the live subscription targets exactly the desktop turn from history', async t => {
+  const { conversations, calls, handlers } = fixture(t);
+  await conversations.steer('thread', 'desktop-turn', '追加', [{ url: 'data:image/png;base64,AA==' }]);
+  assert.deepEqual(calls, [{ method: 'turn/steer', params: {
+    threadId: 'thread', expectedTurnId: 'desktop-turn', input: [
+      { type: 'text', text: '追加', text_elements: [] }, { type: 'image', url: 'data:image/png;base64,AA==' },
+    ],
+  } }]);
+  handlers.set('turn/steer', () => { throw new RpcError('turn/steer', 'expected active turn id A but found B'); });
+  await assert.rejects(conversations.steer('thread', 'desktop-turn', '旧草稿'), /本轮状态已变化/);
+  assert.deepEqual(calls.map(call => call.method), ['turn/steer', 'turn/steer']);
+});
+
+test('both independent writer errors preserve the draft and explain how to reconnect', async t => {
+  const { conversations, handlers, count } = fixture(t);
+  for (const message of ['already has a live local writer', 'already has an active writer']) {
+    handlers.set('turn/steer', () => { throw new RpcError('turn/steer', message); });
+    await assert.rejects(conversations.steer('thread', 'desktop-turn', '追加'), {
+      status: 409, code: 'thread_in_use', message: /重启 Codex/,
+    });
+  }
+  assert.equal(count('turn/start'), 0);
+});
+
 test('unavailable transcript stat falls back to metadata and never fails polling', async t => {
   const { conversations, thread, count, historyEvents } = fixture(t);
   thread.path = join(tmpdir(), 'codex-link-nonexistent-thread', 'history.jsonl');

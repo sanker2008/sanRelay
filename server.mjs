@@ -67,7 +67,7 @@ web.on('status', ({ address, ready }) => {
   if (ready && !presence) {
     presence = new Presence(runtimeFile('connections', port), address);
     presence.start();
-    console.log('Codex Link 已启动 http://' + address + ':' + port);
+    console.log('sanRelay 已启动 http://' + address + ':' + port);
     access.printPin();
   }
 });
@@ -236,7 +236,7 @@ async function handle(req, res) {
     return;
   }
   if (req.headers['x-codex-link-gateway'] !== gatewayToken || !web.enabled) {
-    throw new HttpError(403, '请通过 Codex Link 网页服务连接。');
+    throw new HttpError(403, '请通过 sanRelay 网页服务连接。');
   }
   const host = listener.address + ':' + port;
   const origin = 'http://' + host;

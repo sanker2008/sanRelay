@@ -49,7 +49,7 @@ if ($RestartSharedBackend) {
 
 & node (Join-Path $PSScriptRoot 'lib/service-control.mjs') start $Port $Address
 if ($LASTEXITCODE -eq 0) { return }
-if ($LASTEXITCODE -ne 2) { throw 'Could not start the Codex Link web service.' }
+if ($LASTEXITCODE -ne 2) { throw 'Could not start the sanRelay web service.' }
 
 if ($Background) {
     if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) {

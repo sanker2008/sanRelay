@@ -9,7 +9,7 @@
   <Grid x:Name="TitleArea" Background="Transparent" Padding="22,0,0,0">
     <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
       <BitmapIcon UriSource="ms-appx:///icons/link.png" Width="19" Height="19" Foreground="#285582"/>
-      <TextBlock Text="Codex Link" FontFamily="Segoe UI Variable Display" FontWeight="SemiBold" FontSize="15"/>
+      <TextBlock Text="sanRelay" FontFamily="Segoe UI Variable Display" FontWeight="SemiBold" FontSize="15"/>
     </StackPanel>
   </Grid>
   <Grid Grid.Row="1" Margin="12,2,12,12" ColumnSpacing="14">

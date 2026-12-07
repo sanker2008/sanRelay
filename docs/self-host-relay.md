@@ -1,6 +1,6 @@
 # 自建 HTTPS 中继
 
-手机浏览器通过自建中继连接运行 Codex Link 的 Windows 电脑。Codex 和登录状态留在 Windows，服务器只运行 Codex Link 中继和 HTTPS 反向代理。部署者使用自己的域名，访问流量走自己的服务器。
+手机浏览器通过自建中继连接运行 sanRelay 的 Windows 电脑。Codex、Antigravity 及其登录状态留在 Windows，服务器只运行 sanRelay 中继和 HTTPS 反向代理。部署者使用自己的域名，访问流量走自己的服务器。
 
 下面以使用 systemd 的 Ubuntu 服务器为例。把命令和配置中的 `relay.example.com` 换成自己的域名。建议使用独立子域名，因为桌面端填写的是 HTTPS 根地址。
 
@@ -42,7 +42,7 @@ sudo bash -c '
 
 ```ini
 [Unit]
-Description=Codex Link Relay
+Description=sanRelay HTTPS relay
 After=network.target
 
 [Service]
@@ -137,11 +137,11 @@ curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18766/link/000000000
 curl -fsS -o /dev/null -w '%{http_code}\n' https://relay.example.com/link/00000000000000000000000000000000/
 ```
 
-1. 在已安装且能使用 Codex 的 Windows 电脑上打开 Codex Link。进入「连接设置」，填入 `https://relay.example.com`，点击「测试连接」检查 HTTPS 配对入口。测试成功后点「保存设置」。
+1. 在已配置 Codex 或 Antigravity 的 Windows 电脑上打开 sanRelay。进入「连接设置」，填入 `https://relay.example.com`，点击「测试连接」检查 HTTPS 配对入口。测试成功后点「保存设置」。
 2. 用控制面板的「停止服务」和「启动服务」重启网页服务。若服务当前已停止，直接启动即可。
 3. 打开「远程访问」，确认中继连接成功。用手机移动数据扫码，在电脑上批准配对。在手机上打开会话并发送一条测试消息，确认回复可以流式显示。换域名后需要使用新的二维码。
 
-如果想让安装包默认使用自己的域名，在装有 Node.js 和 npm 的 Windows x64 构建机上，从项目根目录运行下面两条命令，输出文件为 `dist/Codex-Link-Setup.exe`。构建通用版时省略 `-RelayOrigin` 参数。使用现有安装包时，可在「连接设置」修改地址，或清空并保存以停用中继；重启网页服务后生效。
+如果想让安装包默认使用自己的域名，在装有 Node.js 和 npm 的 Windows x64 构建机上，从项目根目录运行下面两条命令，输出文件为 `dist/sanRelay-Setup.exe`。构建通用版时省略 `-RelayOrigin` 参数。使用现有安装包时，可在「连接设置」修改地址，或清空并保存以停用中继；重启网页服务后生效。
 
 ```powershell
 npm ci
@@ -160,6 +160,6 @@ npm ci
 
 ## 公开部署前
 
-中继会终止 TLS 并转发会话内容，应使用自己信任的服务器。手机查看会话仍受 Windows 端的配对和撤销控制。当前中继支持任意安装的 Codex Link 客户端发起连接，入口限流只能限制单个来源的请求速率。公网部署时应关注带宽和流量费用。
+中继会终止 TLS 并转发会话内容，应使用自己信任的服务器。手机查看会话仍受 Windows 端的配对和撤销控制。当前中继支持任意安装的 sanRelay 客户端发起连接，入口限流只能限制单个来源的请求速率。公网部署时应关注带宽和流量费用。
 
 分享项目时，确保给对方的是包含中继实现的源码版本。服务器环境文件、电脑的 `.runtime/` 和本地打包生成的 `distribution.json` 都应留在各自环境。

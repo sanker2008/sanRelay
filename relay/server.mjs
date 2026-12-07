@@ -93,7 +93,7 @@ const server = createServer({ requestTimeout: 30000 }, async (req, res) => {
     if (!grant || !/^[a-f0-9]{64}$/.test(grant)) return fail(res, 401, '请在电脑上扫码配对');
     if (!claim && signature !== sign(promote ? 'pending:' + id : id, grant)) return fail(res, 401, '请重新配对');
     const ws = sockets.get(id);
-    if (!ws) return fail(res, 503, '电脑离线，请启动 Codex Link');
+    if (!ws) return fail(res, 503, '电脑离线，请启动 sanRelay');
     if (ws.jobs.size >= 32 || pending.size >= 512) return fail(res, 429, '请求过多');
     const key = hex(12);
     const job = { ws, res, claim, promote, cookieName, pendingCookie, grant, path };

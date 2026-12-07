@@ -7,10 +7,10 @@ $ErrorActionPreference = 'Stop'
 if (-not $SharedBackend -and (Get-Command node -ErrorAction SilentlyContinue)) {
     & node (Join-Path $PSScriptRoot 'lib/service-control.mjs') stop $Port
     if ($LASTEXITCODE -eq 0) {
-        Write-Output "Codex Link web service stopped (port $Port)."
+        Write-Output "sanRelay web service stopped (port $Port)."
         return
     }
-    if ($LASTEXITCODE -ne 2) { throw 'Could not stop the Codex Link web service.' }
+    if ($LASTEXITCODE -ne 2) { throw 'Could not stop the sanRelay web service.' }
 }
 $project = Get-Item -LiteralPath $PSScriptRoot
 $roots = @($project.FullName)
@@ -44,11 +44,11 @@ foreach ($processId in $processes | Where-Object { $_ -is [ValueType] -and $_ -g
         Stop-Process -Id $processId -ErrorAction Stop
         $running = Get-Process -Id $processId -ErrorAction SilentlyContinue
         if ($running) { Wait-Process -InputObject $running -Timeout 8 -ErrorAction Stop }
-        Write-Output "Codex Link stopped (port $Port)."
+        Write-Output "sanRelay stopped (port $Port)."
         return
     }
 }
 if ($SharedBackend -and $processes -and (Get-Process -Id $processes -ErrorAction SilentlyContinue)) {
     throw 'The running shared backend could not be identified for this project and port.'
 }
-Write-Output "No Codex Link instance found for this project on port $Port."
+Write-Output "No sanRelay instance found for this project on port $Port."

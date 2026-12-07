@@ -29,7 +29,7 @@ try {
     $zip = Join-Path $temp 'payload.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($stage,$zip)
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-    $output = Join-Path $dist 'Codex-Link-Setup.exe'
+    $output = Join-Path $dist 'sanRelay-Setup.exe'
     & $compiler /nologo /target:winexe /optimize+ /codepage:65001 "/out:$output" "/resource:$zip,payload.zip" "/win32manifest:$(Join-Path $PSScriptRoot 'app.manifest')" "/win32icon:$(Join-Path $PSScriptRoot 'CodexLink.ico')" /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:System.Windows.Forms.dll /reference:Microsoft.CSharp.dll (Join-Path $PSScriptRoot 'Setup.cs')
     if ($LASTEXITCODE) { throw 'Installer build failed.' }
 } finally {

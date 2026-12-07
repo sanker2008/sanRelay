@@ -1,12 +1,24 @@
-# Codex Link
+# sanRelay
 
-手机可以通过局域网或 HTTPS 中继同时操作 Windows 上的 Codex 和 Antigravity。点顶栏的应用图标切换聊天，点会话列表底部「最近」一行的「＋」可在当前应用新建会话。切换时两边各自保留会话和草稿，正在进行的回复会继续更新。宽屏上两个面板左右并排。
+在手机上接着处理 Windows 电脑上的 Codex 和 Antigravity 会话。电脑运行任务，手机可以看进度、发消息和补充指令。可以只连接其中一个应用。
+
+## 第一次连接
+
+1. 在 Windows 上安装并登录要用的 Codex 或 Antigravity CLI。使用 Windows 安装版时，Node.js 和网页依赖已随包提供。
+2. 从开始菜单打开 **sanRelay**。手机和电脑连到同一个局域网，在控制面板选择网卡并启动服务。
+3. 用手机扫描局域网二维码，输入面板上的 8 位配对码。打开已有会话，或点「最近」旁的「＋」新建会话。
+
+外网使用需要自建 HTTPS 中继。在「连接设置」保存中继地址并重启网页服务，然后开启「远程访问」，用手机扫码并在电脑上确认授权。部署步骤见[自建 HTTPS 中继](docs/self-host-relay.md)。
+
+## 手机工作台
+
+点顶栏的应用图标切换聊天，切换时两边各自保留会话和草稿，正在进行的回复会继续更新。宽屏上两个面板左右并排。
 
 每个面板的最近列表默认显示 20 条，可选 10、20、50 或 100 条。打开会话时先显示最近 6 轮，点「加载更早消息」向前翻页。屏幕附近的图片先显示缩略图，点缩略图再下载原图。Codex 支持会话重命名、归档和恢复，归档列表最多显示 20 条。
 
 ## 连接 Antigravity
 
-在运行 Codex Link 的 Windows 用户下安装并登录 Antigravity CLI，确认命令 `agy acp --help` 可用。服务会查找用户安装目录及 PATH 中的 agy，自定义位置可通过环境变量 `CODEX_LINK_AGY_EXECUTABLE` 指定可执行文件的完整路径。只使用 Antigravity 时也可启动服务。
+在运行 sanRelay 的 Windows 用户下安装并登录 Antigravity CLI，确认命令 `agy acp --help` 可用。服务会查找用户安装目录及 PATH 中的 agy，自定义位置可通过环境变量 `CODEX_LINK_AGY_EXECUTABLE` 指定可执行文件的完整路径。只使用 Antigravity 时也可启动服务。
 
 同一 Wi-Fi 下扫描局域网二维码并输入配对码。通过公网使用时，在控制面板开启「远程访问」，扫码后在电脑上允许手机。升级已有自建中继时，同步本版本的 `web/` 和 `relay/server.mjs` 并重启中继服务。电脑端也需要重启共享后端以加载新版接口。
 
@@ -14,27 +26,29 @@
 
 控制面板「连接设置 → Antigravity 网络」默认选择 **跟随系统**。新建和发送沿用电脑上 Antigravity 的网络配置，直连用户无需配置代理。选择 **仅走代理（当前仅浏览）** 后，手机仍可读取会话和运行状态。当前版本无法核验 CLI 和桌面端的代理出口，因此会拦截手机发起的新建、发送和工具授权，并在网页保留草稿。设置从保存后的下一次操作起生效。正在运行的任务可手动停止。
 
-要在电脑侧栏看到同一条聊天，先运行 `node lib/agy-desktop.mjs --install` 注册组件，然后在电脑 Antigravity 的 **Automations** 中启用 **Codex Link 桌面会话**，将组件绑定到目标项目。Antigravity 的 Sidecar 配置中用 `projectId` 设置项目。手机「新建 Antigravity 会话」会列出此项目和 **CLI Project**。选桌面项目，填好**首条消息**后点「创建」，Antigravity 通过 `agentapi new-conversation` 在已绑定项目的默认环境里运行。修改绑定后请重新启动组件。
+想在电脑侧栏看到手机新建的聊天，先运行 `node lib/agy-desktop.mjs --install`，再到 Antigravity 的 **Automations** 启用 **sanRelay 桌面会话**。旧组件如果只识别一个项目，请在 Automations 重新启动组件。手机端会列出电脑上的桌面项目，也可以选 **CLI Project** 并指定工作目录。
 
-桌面项目支持文字续聊。桥接组件通过 `agentapi send-message` 唤醒原会话，并通过安装时注册的 `codex-link-phone-input` Hook 将手机正文作为用户消息提交。手机通过本机对话记录显示回复和运行状态，停止任务和处理工具授权需在 Antigravity 桌面端操作。使用 **CLI Project** 新建的聊天存入 CLI 会话库。
+| 手机操作 | Antigravity 桌面项目 | CLI Project |
+| --- | --- | --- |
+| 新建会话 | 选项目并填写首条消息，可在创建时选择模型 | 选目录或手动输入路径，聊天保存在 CLI 会话库 |
+| 续聊 | 可发文字和图片，识别到正在运行的桌面步骤时可点「补充」 | 可发文字和图片 |
+| 工具授权与停止任务 | 在电脑的 Antigravity 桌面端操作 | 通过 ACP 发起的任务可在手机上处理 |
 
 ## 使用控制面板
 
-Windows 安装版内置 Node.js 和网页依赖。电脑上需要安装并登录要使用的 Codex 或 Antigravity CLI。首次从开始菜单打开 Codex Link 会自动启动服务。首次使用公网连接，请先在「连接设置」确认或填写自建 HTTPS 中继地址，保存后重启网页服务。点击「远程访问」，开启后生成二维码，手机扫码并在电脑上核对数字、点击「允许这部手机」。配对成功后将手机聊天页加入书签。二维码三分钟有效，已授权手机可使用三十天，控制面板支持随时撤销。
+Windows 安装版内置 Node.js 和网页依赖。电脑上需要安装并登录要使用的 Codex 或 Antigravity CLI。首次从开始菜单打开 sanRelay 会自动启动服务。首次使用公网连接，请先在「连接设置」确认或填写自建 HTTPS 中继地址，保存后重启网页服务。点击「远程访问」，开启后生成二维码，手机扫码并在电脑上核对数字、点击「允许这部手机」。配对成功后将手机聊天页加入书签。二维码三分钟有效，已授权手机可使用三十天，控制面板支持随时撤销。
 
-远程配对完成后，可以从会话列表把 Codex Link 安装到手机主屏幕。iPhone 在 Safari 的共享菜单中选择「添加到主屏幕」，Android 在 Chrome 菜单中选择安装。点主屏幕图标会打开这台电脑的固定入口。远程聊天需要手机联网、电脑在线。
+远程配对完成后，可以从会话列表把 sanRelay 安装到手机主屏幕。iPhone 在 Safari 的共享菜单中选择「添加到主屏幕」，Android 在 Chrome 菜单中选择安装。点主屏幕图标会打开这台电脑的固定入口。远程聊天需要手机联网、电脑在线。
 
 会话列表右上角的「设置 → 外观」可以选择跟随系统、浅色或深色。所选外观保存在当前浏览器，下次打开继续使用。
 
 控制面板的「连接设置」标签页可以指定自建 HTTPS 中继或手动选取 Codex 可执行文件。通用安装包默认不连接中继，局域网使用无需填写地址。自建发行版可以预设地址；清空地址并保存、重启网页服务即可停用中继。用户的电脑密钥在首次启用时本地生成。中继终止 TLS 并转发会话内容，设备授权记录保存在电脑上。
 
-双击桌面的「Codex Link」快捷方式，或项目里的 `Codex Link.exe`。服务未运行时，选好网卡并点「启动服务」。手机与电脑连到同一局域网后，扫描窗口里的二维码，再输入窗口显示的 8 位配对码。点击网页地址可在电脑浏览器打开。
-
 点击窗口右上角 × 可将控制面板收进系统托盘。双击托盘图标或再次启动应用可恢复窗口；右键选择「退出控制面板」后，网页服务仍会继续运行。「停止服务」关闭手机网页入口，共享 Codex 后端继续在当前 Windows 用户下运行。网页进程意外退出时会自动拉起，手机可在原地址重连原会话。
 
 等任务结束后，点「重启 Codex」可让控制面板依次关闭当前 Windows 会话中的 Codex 桌面客户端、重启服务并重新打开共享 Codex。
 
-已配对的手机可以点会话列表顶部的设置齿轮，打开「电脑上的 Codex」。桌面应用关闭或崩溃时点「启动 Codex」，卡住时点「重启 Codex…」并确认。重启可能中断正在执行的任务，手机会自动重新查询结果。电脑需要保持开机，Codex Link 网页服务需要在线。
+已配对的手机可以点会话列表顶部的设置齿轮，打开「电脑上的 Codex」。桌面应用关闭或崩溃时点「启动 Codex」，卡住时点「重启 Codex…」并确认。重启可能中断正在执行的任务，手机会自动重新查询结果。电脑需要保持开机，sanRelay 网页服务需要在线。
 
 配对码会跨服务重启保留。需要换码时，在控制面板点「刷新配对码」。浏览器的配对状态保留 7 天，同一地址下重启服务可以继续使用。换码后，新设备用新码配对。
 
@@ -46,23 +60,23 @@ Windows 安装版内置 Node.js 和网页依赖。电脑上需要安装并登录
 
 点手机会话顶部的模型按钮，可以从该会话配置的提供商中选择模型。所选模型随下一轮消息应用到原会话。
 
-## 在其他 Windows 电脑上使用
+## 从源码启动
 
-把程序文件复制到另一台 Windows 电脑，安装 Node.js 22 或更新版本并配置好 Codex，然后在项目目录运行一次 `npm ci`。如果复制的版本没有 `Codex Link.exe`，先运行 `.\desktop\build.ps1` 构建。每台电脑使用自己的 Codex 配置与会话，配对状态保存在各自的项目 `.runtime` 目录。
-
-## 从命令行启动
-
-在新电脑上安装 Node.js 22 或更新版本，运行一次 `npm ci` 安装二维码依赖，并配置可用的 Codex。也可以在 PowerShell 中启动网页服务：
+在 Windows 上准备 Node.js 22 或更新版本、npm 和要连接的 CLI。首次获取源码并启动时，在 PowerShell 中运行以下命令。
 
 ```powershell
-Set-Location 'D:\aidev\codex-link'
+git clone https://github.com/sanker2008/sanRelay.git
+cd sanRelay
+npm ci
 .\start.ps1
 ```
+
+已有检出可直接在原目录运行。仓库改名前创建的工作目录可以继续使用。现有配置沿用 `CODEX_LINK_*` 环境变量。
 
 如果有多块局域网网卡，或要自选端口，可以指定参数：
 
 ```powershell
-.\start.ps1 -Address 192.168.0.110 -Port 8765 -Workspace 'D:\aidev\codex-link'
+.\start.ps1 -Address 192.168.0.110 -Port 8765 -Workspace 'D:\projects\my-app'
 ```
 
 启动脚本优先使用 Microsoft Store 版 Codex 附带的 App Server，也接受 `-CodexExe` 指定的 `codex.exe`。新建会话时可以选择 Codex 里的所属项目和项目工作目录。「未分组」会话可用启动工作目录或当前列表中的会话目录。
@@ -82,7 +96,7 @@ Set-Location 'D:\aidev\codex-link'
 
 ## 构建多设备安装版
 
-在安装了 Node.js 和 npm 的 Windows x64 构建机上先运行 `npm ci`，再运行 `.\desktop\package.ps1` 构建通用版。如需预设中继地址，追加 `-RelayOrigin https://relay.example.com`。输出文件为 `dist/Codex-Link-Setup.exe`，按当前用户安装，从开始菜单打开浅蓝侧栏控制面板。打包脚本按白名单复制文件，仅写入公开服务地址。
+在安装了 Node.js 和 npm 的 Windows x64 构建机上先运行 `npm ci`，再运行 `.\desktop\package.ps1` 构建通用版。如需预设中继地址，追加 `-RelayOrigin https://relay.example.com`。输出文件为 `dist/sanRelay-Setup.exe`，按当前用户安装，从开始菜单打开浅蓝侧栏控制面板。打包脚本按白名单复制文件，仅写入公开服务地址。
 
 每位使用者都可以用自己的服务器和域名运行中继，并在 Windows 控制面板的「连接设置」中填入自己的 HTTPS 地址。完整步骤见[自建 HTTPS 中继](docs/self-host-relay.md)，包含 Linux 服务、Nginx、证书、验收和客户端配置。
 
@@ -103,6 +117,7 @@ HTTPS 反向代理须验证用户身份，再将请求转发到服务器回环�
 
 ```powershell
 npm run check
+npm test
 .\desktop\build.ps1
 ```
 

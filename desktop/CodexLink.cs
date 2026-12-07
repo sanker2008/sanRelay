@@ -105,7 +105,7 @@ internal sealed partial class ControlPanel : Form
         this.useGlass = useGlass;
         this.project = project;
         runtime = Path.Combine(project, ".runtime");
-        Text = "Codex Link 控制面板";
+        Text = "sanRelay 控制面板";
         Icon appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Icon = appIcon ?? SystemIcons.Application;
         StartPosition = FormStartPosition.CenterScreen;
@@ -129,7 +129,7 @@ internal sealed partial class ControlPanel : Form
         brandMark.BackColor = Color.Transparent;
         brandMark.SetBounds(22, 30, 30, 30);
         Controls.Add(brandMark);
-        Label title = AddLabel(this, "Codex Link", 60, 22, 138, 44);
+        Label title = AddLabel(this, "sanRelay", 60, 22, 138, 44);
         title.Font = new Font("Segoe UI", 16F, FontStyle.Bold);
         status = AddLabel(this, "正在检查", 22, 423, 132, 28);
         status.Font = new Font(Font.FontFamily, 9F);
@@ -261,7 +261,7 @@ internal sealed partial class ControlPanel : Form
             else RestorePanel();
         };
         var trayMenu = new ContextMenuStrip();
-        var tray = new NotifyIcon { Icon = Icon, Text = "Codex Link", ContextMenuStrip = trayMenu, Visible = true };
+        var tray = new NotifyIcon { Icon = Icon, Text = "sanRelay", ContextMenuStrip = trayMenu, Visible = true };
         bool exiting = false;
         tray.DoubleClick += (sender, args) => RestorePanel();
         trayMenu.Items.Add("打开控制面板", null, (sender, args) => RestorePanel());

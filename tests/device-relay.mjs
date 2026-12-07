@@ -142,6 +142,15 @@ async function makeDevice(id) {
     assert.equal((await two.json()).id, job.id);
     writeState(runtimeFile('desktop-result', id), { id: job.id, code: action === 'start' ? 0 : 25 });
     assert.equal((await (await get('api/desktop')).json()).state, action === 'start' ? 'done' : 'error');
+    if (action === 'start') {
+      writeState(runtimeFile('web', id), { pid: 123, ready: true });
+      for (const [pid, desktop, connected] of [[123, 1, true], [123, 0, false], [124, 1, false]]) {
+        writeState(runtimeFile('desktop', id), { pid, desktop });
+        const status = await (await get('api/desktop')).json();
+        assert.equal(status.connected, connected);
+        assert.match(status.message, connected ? /共享 Codex 已连接/ : /尚未连接/);
+      }
+    }
   }
   assert.equal(launches, 2);
   Object.assign(d, { manager, get, cookie, phone: approved.phones[0].id, start });

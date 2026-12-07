@@ -395,7 +395,7 @@ export function mountChatPane(root, provider, api, navigate) {
     } catch (error) {
       if (seq !== state.refreshing) return;
       $('list-error').textContent = error.status === 404 && isAgy
-        ? '请在电脑上更新 Codex Link 并重启服务，再连接 Antigravity。' : error.message;
+        ? '请在电脑上更新 sanRelay 并重启服务，再连接 Antigravity。' : error.message;
       if (!state.threads.length) renderList();
       throw error;
     } finally {
@@ -405,6 +405,15 @@ export function mountChatPane(root, provider, api, navigate) {
 
   function savedAccess(id) {
     try { return localStorage.getItem(draftPrefix + 'access:' + id) || ''; } catch { return ''; }
+  }
+
+  function composerRun() {
+    const latest = state.turns.at(-1);
+    if (!isAgy && !isRunning(state.run) && state.selected?.status === 'active' &&
+        latest?.status === 'inProgress' && state.run?.turnId !== latest.id) {
+      return { status: latest.status, turnId: latest.id };
+    }
+    return state.run;
   }
 
   function renderChat(scrollDown = false) {
@@ -423,15 +432,16 @@ export function mountChatPane(root, provider, api, navigate) {
     $('actions').hidden = isAgy;
     modelButton.disabled = historyUnavailable || state.sending;
     $('older').hidden = !state.cursor || state.chatLoading;
-    const busy = isRunning(state.run) || state.sending;
+    const target = composerRun();
+    const busy = isRunning(target) || state.sending;
     const status = state.run;
-    const canSteer = status?.status === 'inProgress' && Boolean(status.turnId) &&
-      (!isAgy || (state.selected.desktop && status.turnId.startsWith('step-')));
-    $('run-status').textContent = status?.error || status?.notice ||
-      (busy ? (status?.status === 'starting' ? '正在连接 ' + agent + '…' :
+    const canSteer = target?.status === 'inProgress' && Boolean(target.turnId) &&
+      (!isAgy || (state.selected.desktop && target.turnId.startsWith('step-')));
+    $('run-status').textContent = target?.error || target?.notice ||
+      (busy ? (target?.status === 'starting' ? '正在连接 ' + agent + '…' :
         state.steered ? '已提交补充指令，Codex 正在处理…' : agent + ' 正在处理…') :
-        status?.status === 'interrupted' ? '本轮已停止，可在这条会话继续发送。' : '');
-    if (status?.fileAccess && busy) $('run-status').textContent += status.fileAccess === 'readOnly' ? ' · 只读' : ' · 可写当前工作区';
+        target?.status === 'interrupted' ? '本轮已停止，可在这条会话继续发送。' : '');
+    if (target?.fileAccess && busy) $('run-status').textContent += target.fileAccess === 'readOnly' ? ' · 只读' : ' · 可写当前工作区';
     $('run-status').hidden = !$('run-status').textContent;
     $('run-status').classList.toggle('working', busy);
     $('composer').hidden = state.archived;
@@ -1046,16 +1056,16 @@ export function mountChatPane(root, provider, api, navigate) {
         if (state.desktop?.connected && (state.desktop.multiProject || project.bound)) {
           note.textContent = '将新建到电脑桌面项目：' + project.name;
         } else if (state.desktop?.connected && !project.bound) {
-          note.textContent = '当前桌面组件仅绑定了另一个项目；在 Antigravity 的 Automations 重启「Codex Link 桌面会话」后可支持全部桌面项目，或改选 CLI Project 按目录新建。';
+          note.textContent = '当前桌面组件仅绑定了另一个项目；在 Antigravity 的 Automations 重启「sanRelay 桌面会话」后可支持全部桌面项目，或改选 CLI Project 按目录新建。';
         } else {
           note.textContent = state.desktop?.boundProjectId
             ? '电脑上的 Antigravity 尚未运行或桌面组件未连接，可点下方按钮远程启动；也可改选 CLI Project 按目录新建。'
-            : '已读取电脑桌面项目：' + project.name + '。可点下方按钮启动 Antigravity 并在 Automations 启用「Codex Link 桌面会话」；或改选 CLI Project 按目录新建。';
+            : '已读取电脑桌面项目：' + project.name + '。可点下方按钮启动 Antigravity 并在 Automations 启用「sanRelay 桌面会话」；或改选 CLI Project 按目录新建。';
         }
       } else {
         note.textContent = state.projects.length
           ? '会话将保存在 CLI，可直接选电脑项目目录或手动填写目录路径。'
-          : '选 CLI Project 可直接选目录或填写路径新建。要新建桌面会话，请先在电脑上启用并绑定「Codex Link 桌面会话」。';
+          : '选 CLI Project 可直接选目录或填写路径新建。要新建桌面会话，请先在电脑上启用并绑定「sanRelay 桌面会话」。';
       }
     }
     const workspaceSelect = $('workspace');
@@ -1129,7 +1139,7 @@ export function mountChatPane(root, provider, api, navigate) {
       desktop = result.desktop ?? null;
     } catch (error) {
       if (active()) $('new-error').textContent = isAgy && error.status === 404
-        ? '当前电脑服务只支持建到 CLI Project。更新并重启 Codex Link 后可选桌面项目。'
+        ? '当前电脑服务只支持建到 CLI Project。更新并重启 sanRelay 后可选桌面项目。'
         : '项目列表读取失败，请关闭后重新打开。';
       if (isAgy && error.status !== 404) return;
     }
@@ -1186,7 +1196,7 @@ export function mountChatPane(root, provider, api, navigate) {
     } catch (error) {
       if (watch === agyLaunchWatch && dialog.open) {
         $('new-error').textContent = error.status === 404
-          ? '请更新并重启电脑上的 Codex Link 后再远程启动 Antigravity。'
+          ? '请更新并重启电脑上的 sanRelay 后再远程启动 Antigravity。'
           : error.message;
       }
     } finally {
@@ -1322,9 +1332,10 @@ export function mountChatPane(root, provider, api, navigate) {
     const attachments = state.attachments;
     if ((!text && !attachments.length) || state.archived || !state.selected ||
         state.sending || state.stopping || state.chatLoading || !$('retry-history').hidden || state.readingImages) return;
-    const running = isRunning(state.run);
-    const turnId = state.run?.turnId;
-    if (running && (!turnId || state.run.status !== 'inProgress' ||
+    const target = composerRun();
+    const running = isRunning(target);
+    const turnId = target?.turnId;
+    if (running && (!turnId || target.status !== 'inProgress' ||
         (isAgy && (!state.selected.desktop || !turnId.startsWith('step-'))))) return;
     const { id } = state.selected;
     const selection = state.selection;
