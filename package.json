@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node server.mjs",
     "check": "node --check server.mjs && node --check lib/access.mjs && node --check lib/agy-acp.mjs && node --check lib/agy-desktop.mjs && node --check lib/agy-history.mjs && node --check lib/antigravity.mjs && node --check lib/app-server-worker.mjs && node --check lib/codex.mjs && node --check lib/conversations.mjs && node --check lib/message-times.mjs && node --check lib/images.mjs && node --check lib/presence.mjs && node --check lib/qr.mjs && node --check lib/shared-transport.mjs && node --check lib/service-control.mjs && node --check lib/web-gateway.mjs && node --check lib/web-service.mjs && node --check web/app.js && node --check web/chat-pane.mjs && node --check lib/remote.mjs && node --check lib/device.mjs && node --check relay/server.mjs && node --check relay/pair.js",
-    "test": "node --test tests/file-access.mjs tests/antigravity.mjs tests/message-images.mjs tests/message-times.mjs tests/conversations-memory.mjs tests/conversations-subscriptions.mjs && npm run test:relay",
+    "test": "node --test tests/file-access.mjs tests/antigravity.mjs tests/message-images.mjs tests/message-times.mjs tests/conversations-memory.mjs tests/conversations-subscriptions.mjs tests/reasoning-effort.mjs && npm run test:relay",
     "test:relay": "node tests/device-relay.mjs"
   },
   "dependencies": {

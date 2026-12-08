@@ -334,7 +334,8 @@ async function handle(req, res) {
     }
     if (!action || action === 'models' || req.method !== 'POST') throw new HttpError(405, '此请求方式不可用。');
     const payload = await body(req, action === 'send' ? imageRequestLimit : undefined);
-    if (action === 'send') return json(res, 202, await antigravity.send(id, ...messageInput(payload), payload.model, payload.turnId));
+    if (action === 'send') return json(res, 202, await antigravity.send(
+      id, ...messageInput(payload), payload.model, payload.turnId, payload.reasoningEffort));
     if (action === 'stop') antigravity.interrupt(id);
     if (action === 'permission') {
       await permitAgyNetwork({ action });
@@ -385,7 +386,8 @@ async function handle(req, res) {
   }
   if (action === 'send') {
     const model = payload.model == null ? undefined : input(payload.model, 256, '模型');
-    return json(res, 202, await conversations.send(id, ...messageInput(payload), model, payload.fileAccess));
+    const effort = payload.reasoningEffort == null ? undefined : input(payload.reasoningEffort, 128, '推理等级');
+    return json(res, 202, await conversations.send(id, ...messageInput(payload), model, payload.fileAccess, effort));
   }
   return json(res, 200, { ok: true });
 }

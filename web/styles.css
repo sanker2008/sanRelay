@@ -265,7 +265,9 @@ input, select {
 .chat-title { flex: 1; min-width: 0; }
 .chat-title h2 { font-size: 17px; font-weight: 690; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-title p { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chat-model { max-width: 118px; min-height: 40px; padding-inline: 9px; overflow: hidden; text-overflow: ellipsis; font-size: 12px; flex: none; }
+.chat-model { max-width: 118px; min-height: 40px; padding: 4px 9px; font-size: 12px; flex: none; }
+.chat-model span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.chat-model [data-ui="model-effort"] { font-size: 11px; color: var(--muted); }
 .back { display: inline-flex; }
 .transcript { flex: 1; overflow-y: auto; padding: 20px clamp(13px, 4vw, 42px); }
 .older { display: block; margin: 0 auto 19px; }

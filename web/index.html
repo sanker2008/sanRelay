@@ -77,7 +77,10 @@
               <h2 data-ui="title"></h2>
               <p data-ui="cwd"></p>
             </div>
-            <button data-ui="choose-model" class="secondary chat-model" type="button" aria-haspopup="dialog">模型</button>
+            <button data-ui="choose-model" class="secondary chat-model" type="button" aria-haspopup="dialog" aria-controls="model-dialog">
+              <span data-ui="model-name">模型</span>
+              <span data-ui="model-effort" hidden></span>
+            </button>
             <button data-ui="actions" class="quiet icon-button" type="button" aria-label="会话管理" title="会话管理" aria-haspopup="dialog" aria-controls="manage-dialog"><svg class="icon" aria-hidden="true"><use href="./icons.svg#dots"/></svg></button>
           </header>
           <div data-ui="transcript" class="transcript" tabindex="0" aria-label="对话记录">
@@ -145,11 +148,13 @@
         </form>
       </dialog>
       <dialog data-ui="model-dialog" aria-labelledby="model-heading">
-        <form data-ui="model-form">
+        <form data-ui="model-form" aria-labelledby="model-heading">
           <h2 data-ui="model-heading">切换模型</h2>
           <p data-ui="model-current" class="status"></p>
-          <label for="model-option">下一轮使用</label>
-          <select data-ui="model-option"></select>
+          <label for="model-option">下一轮使用的模型</label>
+          <select data-ui="model-option" name="model"></select>
+          <label for="reasoning-effort" hidden>推理等级</label>
+          <select data-ui="reasoning-effort" name="reasoningEffort" hidden disabled></select>
           <p data-ui="model-error" class="error" role="alert"></p>
           <div class="dialog-buttons">
             <button class="secondary" type="button" data-close>取消</button>

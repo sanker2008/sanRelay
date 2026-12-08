@@ -102,10 +102,72 @@ test('ACP selects an advertised configuration before sending the prompt', async 
   const backend = new Antigravity(process.cwd(), {}, { clients: agent, desktopDir: join(root.path, 'antigravity') });
   t.after(() => backend.close());
   await backend.create();
-  assert.equal((await backend.models(agent.id)).current, 'fast');
+  const catalog = await backend.models(agent.id);
+  assert.equal(catalog.current, 'fast');
+  assert.equal(catalog.currentReasoningEffort, null);
+  assert.deepEqual(catalog.models[0].supportedReasoningEfforts, []);
+  await assert.rejects(backend.send(agent.id, 'unsupported', [], undefined, undefined, 'high'), { status: 400 });
   await assert.rejects(backend.send(agent.id, 'bad', [], 'missing'), { status: 400 });
   assert.equal((await backend.send(agent.id, 'hello', [], 'deep')).modelApplied, true);
   assert.deepEqual(agent.requests.map(call => call.method), ['session/set_config_option', 'session/prompt']);
+  agent.finish({ stopReason: 'end_turn' });
+});
+
+test('ACP applies the target model’s advertised thought level before prompting', async t => {
+  const root = await profiles(t);
+  const agent = new Agent();
+  const levels = { neon: ['high', 'xhigh'], carbon: ['low', 'medium', 'ultra'], 'carbon-pro': ['max'] };
+  let model = 'neon', level = 'high', acceptLevel = false;
+  const config = () => ({
+    configOptions: [
+      { id: 'engine', category: 'model', type: 'select', currentValue: model,
+        options: Object.keys(levels).map(value => ({ value })) },
+      { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: level,
+        options: levels[model].map(value => ({ value })) },
+    ],
+    models: { currentModelId: model + '-' + level, availableModels: Object.entries(levels).flatMap(
+      ([name, options]) => options.map(option => ({ modelId: name + '-' + option }))) },
+  });
+  const original = agent.call.bind(agent);
+  agent.call = async (method, params) => {
+    if (method === 'session/new') return { sessionId: agent.id, ...config() };
+    if (method === 'session/set_config_option') {
+      agent.requests.push({ method, params });
+      if (params.configId === 'engine') {
+        model = params.value;
+        level = levels[model][0];
+      } else {
+        assert.equal(params.configId, 'thought_level');
+        assert.ok(levels[model].includes(params.value));
+        if (acceptLevel) level = params.value;
+      }
+      return { configOptions: config().configOptions };
+    }
+    return original(method, params);
+  };
+  const backend = new Antigravity(process.cwd(), {}, { clients: agent, desktopDir: join(root.path, 'antigravity') });
+  t.after(() => backend.close());
+  await backend.create();
+  const catalog = await backend.models(agent.id);
+  assert.equal(catalog.currentReasoningEffort, 'high');
+  assert.deepEqual(catalog.models.map(option => [option.id, option.supportedReasoningEfforts]), Object.entries(levels));
+
+  // An unconfirmed change must leave the prompt unsent, even if the model change succeeded.
+  await assert.rejects(backend.send(agent.id, 'wait', [], 'carbon', undefined, 'medium'), { status: 409 });
+  assert.deepEqual(agent.requests.map(({ method, params }) => [method, params.configId, params.value]), [
+    ['session/set_config_option', 'engine', 'carbon'], ['session/set_config_option', 'thought_level', 'medium'],
+  ]);
+  const afterSwitch = await backend.models(agent.id);
+  assert.equal(afterSwitch.current, 'carbon');
+  assert.equal(afterSwitch.currentReasoningEffort, 'low');
+  assert.deepEqual(afterSwitch.models.find(option => option.id === 'neon').supportedReasoningEfforts, levels.neon);
+  await assert.rejects(backend.send(agent.id, 'stale level', [], undefined, undefined, 'xhigh'), { status: 400 });
+  acceptLevel = true;
+  const result = await backend.send(agent.id, 'retry', [], undefined, undefined, 'medium');
+  assert.equal(result.reasoningEffortApplied, true);
+  assert.equal(result.modelApplied, false);
+  assert.equal(agent.requests.at(-2).params.value, 'medium');
+  assert.equal(agent.requests.at(-1).method, 'session/prompt');
   agent.finish({ stopReason: 'end_turn' });
 });
 
@@ -287,6 +349,7 @@ test('native desktop receives both turns on the same ID and reopens from disk af
   assert.equal(emptyDesktop.source, 'desktop');
   assert.equal(emptyDesktop.title, '新会话');
   assert.deepEqual((await backend.read(desktop.id)).turns, []);
+  await assert.rejects(backend.send(desktop.id, 'unsupported', [], undefined, undefined, 'high'), { status: 400 });
   await backend.send(desktop.id, 'hello');
   assert.deepEqual(calls, [['create', second, ''], ['message', desktop.id, 'hello']]);
   await assert.rejects(backend.send(desktop.id, 'early duplicate'), { status: 409 });

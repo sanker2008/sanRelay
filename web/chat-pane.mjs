@@ -4,6 +4,10 @@ let markdown;
 let markdownRequest;
 const renderedMessages = new WeakMap();
 const modelChoices = new Map();
+const effortLabels = new Map(Object.entries({
+  none: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: '极致',
+}));
+const effortLabel = (value) => effortLabels.get(value) ?? value;
 const imageLimit = 3 * 1024 * 1024;
 const imageType = /^image\/(jpeg|png|webp)$/;
 const directUploadImageType = /^image\/(jpeg|png|webp|gif)$/i;
@@ -450,11 +454,16 @@ export function mountChatPane(root, provider, api, navigate) {
     const source = sourceBadge(state.selected);
     const cwdText = state.selected.cwd ?? '';
     $('cwd').textContent = source ? (cwdText ? source.label + ' · ' + cwdText : source.label) : cwdText;
-    const model = modelChoices.get(state.selected.id)?.name ?? state.selected.model;
+    const choice = modelChoices.get(state.selected.id);
+    const model = choice?.name ?? state.selected.model;
+    const effort = choice?.reasoningEffort ?? (choice?.id && choice.id !== state.selected.model ? null : state.selected.reasoningEffort);
     const modelButton = $('choose-model');
-    modelButton.textContent = model || '模型';
-    modelButton.setAttribute('aria-label', model ? '切换模型，当前选择 ' + model : '切换模型');
-    modelButton.title = model || '切换模型';
+    $('model-name').textContent = model || '模型';
+    $('model-effort').textContent = effort ? (choice?.reasoningEffort ? '下轮 · ' : '推理 · ') + effortLabel(effort) : '';
+    $('model-effort').hidden = !effort;
+    const settings = [model, effort && '推理等级 ' + effortLabel(effort)].filter(Boolean).join('，');
+    modelButton.title = settings ? (choice ? '下一轮使用 ' : '当前使用 ') + settings : '模型设置';
+    modelButton.setAttribute('aria-label', settings ? '模型设置，' + modelButton.title : '模型设置');
     modelButton.hidden = state.archived || (isAgy && Boolean(state.selected.desktop));
     $('actions').hidden = isAgy;
     modelButton.disabled = historyUnavailable || state.sending;
@@ -1275,29 +1284,54 @@ export function mountChatPane(root, provider, api, navigate) {
     }, 'new-error');
   });
 
+  const modelOption = $('model-option');
+  const effortOption = $('reasoning-effort');
+  let modelCatalog;
+  function showEfforts(selectedEffort) {
+    const modelId = modelOption.value || modelCatalog?.current;
+    const model = modelCatalog?.models.find(entry => entry.id === modelId);
+    const levels = model?.supportedReasoningEfforts ?? [];
+    const sameModel = modelId === modelCatalog?.current;
+    const inherited = sameModel && modelCatalog?.currentReasoningEffort;
+    const automatic = inherited ? '沿用当前等级（' + effortLabel(inherited) + '）' : '跟随模型设置';
+    effortOption.replaceChildren(new Option(automatic, ''), ...levels.map(level =>
+      new Option(effortLabel(level) + (level === model.defaultReasoningEffort ? '（模型默认）' : ''), level)));
+    effortOption.value = levels.includes(selectedEffort) ? selectedEffort : '';
+    effortOption.disabled = effortOption.hidden = effortOption.labels[0].hidden = !levels.length;
+  }
+  modelOption.addEventListener('change', () => showEfforts(effortOption.value));
+
   $('choose-model').addEventListener('click', async () => {
     const { id } = state.selected;
     const load = ++modelLoad;
     const selection = state.selection;
     const dialog = $('model-dialog');
-    const option = $('model-option');
     const apply = $('model-apply');
     const current = () => dialog.open && selection === state.selection && load === modelLoad;
     $('model-current').textContent = '';
     $('model-error').textContent = '';
-    option.replaceChildren(new Option('正在读取模型…', ''));
-    option.disabled = apply.disabled = true;
+    modelCatalog = null;
+    modelOption.replaceChildren(new Option('正在读取模型…', ''));
+    modelOption.disabled = apply.disabled = true;
+    showEfforts();
     dialog.showModal();
     try {
       const result = await api(threadPath(id, 'models'), undefined, state.conversationRequest.signal);
       if (!current()) return;
+      modelCatalog = result;
       const activeModel = result.models.find(({ id }) => id === result.current)?.name ?? result.current;
-      $('model-current').textContent = activeModel ? '当前使用 ' + activeModel : '当前使用电脑的默认模型';
-      option.replaceChildren(new Option('沿用当前模型', ''),
+      const currentLabel = activeModel ? '当前使用 ' + activeModel : '当前使用电脑的默认模型';
+      $('model-current').textContent = currentLabel + (result.currentReasoningEffort ? ' · 推理等级 ' + effortLabel(result.currentReasoningEffort) : '');
+      state.selected.model = result.current;
+      state.selected.reasoningEffort = result.currentReasoningEffort;
+      const choice = modelChoices.get(id);
+      modelOption.replaceChildren(new Option('沿用当前模型', ''),
         ...result.models.map(({ id, name }) => new Option(name, id)));
-      option.value = modelChoices.get(id)?.id ?? '';
-      if (option.selectedIndex < 0) option.value = '';
-      option.disabled = apply.disabled = false;
+      modelOption.value = choice?.id ?? '';
+      if (modelOption.selectedIndex < 0) modelOption.value = '';
+      showEfforts(!choice?.id || modelOption.value === choice.id ? choice?.reasoningEffort : undefined);
+      modelOption.disabled = apply.disabled = false;
+      renderChat();
     } catch (error) {
       if (current()) $('model-error').textContent = error.message;
     }
@@ -1306,9 +1340,12 @@ export function mountChatPane(root, provider, api, navigate) {
   $('model-form').addEventListener('submit', (event) => {
     event.preventDefault();
     if ($('model-apply').disabled || !state.selected) return;
-    const option = $('model-option');
     const id = state.selected.id;
-    if (option.value) modelChoices.set(id, { id: option.value, name: option.selectedOptions[0].text });
+    const model = modelOption.value;
+    const reasoningEffort = effortOption.value || undefined;
+    if (model || reasoningEffort) modelChoices.set(id, {
+      id: model || undefined, name: model ? modelOption.selectedOptions[0].text : undefined, reasoningEffort,
+    });
     else modelChoices.delete(id);
     $('model-dialog').close();
     renderChat();
@@ -1384,10 +1421,18 @@ export function mountChatPane(root, provider, api, navigate) {
         }
       } else {
         const selectedModel = running ? undefined : modelChoices.get(id);
-        const { run, modelApplied } = await api(threadPath(id, 'send'), { ...payload, turnId: running ? turnId : undefined, model: selectedModel?.id, fileAccess: isAgy ? undefined : savedAccess(id) || undefined });
-        if (modelApplied && modelChoices.get(id) === selectedModel) modelChoices.delete(id);
+        const { run, modelApplied, reasoningEffortApplied } = await api(threadPath(id, 'send'), {
+          ...payload, turnId: running ? turnId : undefined, model: selectedModel?.id,
+          reasoningEffort: selectedModel?.reasoningEffort, fileAccess: isAgy ? undefined : savedAccess(id) || undefined,
+        });
+        if (selectedModel && (!selectedModel.id || modelApplied) && (!selectedModel.reasoningEffort || reasoningEffortApplied) &&
+            modelChoices.get(id) === selectedModel) modelChoices.delete(id);
         if (selection === state.selection) {
-          if (modelApplied && selectedModel) state.selected.model = selectedModel.id;
+          if (modelApplied && selectedModel?.id && state.selected.model !== selectedModel.id) {
+            state.selected.model = selectedModel.id;
+            state.selected.reasoningEffort = null;
+          }
+          if (reasoningEffortApplied) state.selected.reasoningEffort = selectedModel?.reasoningEffort;
           if (state.run?.key !== run.key) setThreadRun(run);
           if (running) void readLatest(id, selection, true).catch(() => {});
         }
