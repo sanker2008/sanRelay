@@ -133,11 +133,13 @@ function changed(id) {
 }
 conversations.on('changed', changed);
 antigravity.on('changed', changed);
-conversations.on('historyChanged', (id) => {
+function historyChanged(id) {
   for (const stream of streams) {
     if (stream.id === id) stream.needsHistory = !writeEvent(stream, 'history', null);
   }
-});
+}
+conversations.on('historyChanged', historyChanged);
+antigravity.on('historyChanged', historyChanged);
 
 const heartbeat = setInterval(() => {
   for (const stream of streams) writeEvent(stream, 'heartbeat', null);
@@ -336,7 +338,7 @@ async function handle(req, res) {
     const payload = await body(req, action === 'send' ? imageRequestLimit : undefined);
     if (action === 'send') return json(res, 202, await antigravity.send(
       id, ...messageInput(payload), payload.model, payload.turnId, payload.reasoningEffort));
-    if (action === 'stop') antigravity.interrupt(id);
+    if (action === 'stop') antigravity.interrupt(id, payload.expectedRunKey, payload.turnId);
     if (action === 'permission') {
       await permitAgyNetwork({ action });
       antigravity.decide(id, payload.key, payload.optionId);
@@ -377,7 +379,7 @@ async function handle(req, res) {
   if (action === 'rename') await conversations.rename(id, input(payload.name, 160, '标题'));
   if (action === 'archive') await conversations.archive(id, true);
   if (action === 'restore') await conversations.archive(id, false);
-  if (action === 'stop') await conversations.interrupt(id);
+  if (action === 'stop') await conversations.interrupt(id, payload.expectedRunKey, payload.turnId);
   if (action === 'steer') {
     if (typeof payload.turnId !== 'string' || !validId.test(payload.turnId)) {
       throw new HttpError(400, '当前轮次无效，请刷新会话。');

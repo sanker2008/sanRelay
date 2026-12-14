@@ -185,6 +185,8 @@ test('a failed send that actually started on the backend is not unsubscribed', a
     throw new RpcError('turn/start', 'timed out');
   });
   await assert.rejects(conversations.send('thread', 'prompt'), /timed out/);
+  assert.equal(conversations.run('thread').prompt, undefined);
+  assert.match(conversations.run('thread').error, /避免重复发送/);
   assert.equal(count('thread/unsubscribe'), 0);
   await conversations.follow('thread');
   assert.equal(conversations.run('thread').status, 'inProgress');
@@ -345,4 +347,59 @@ test('an uncertain reattach followed by an unobserved completion clears the old 
   await conversations.follow('thread');
   assert.equal(conversations.run('thread'), null);
   assert.equal(count('thread/unsubscribe'), 2);
+});
+
+test('stop must match both the run and the turn visible to the phone', async t => {
+  const { conversations, complete, count, handlers, calls } = fixture(t);
+  const first = (await conversations.send('thread', 'one')).run;
+  await complete();
+  handlers.set('turn/start', () => ({ turn: { id: 'two' } }));
+  const next = (await conversations.send('thread', 'two')).run;
+  for (const [key, id] of [[], [first.key, first.turnId], [first.key, next.turnId], [next.key, first.turnId]]) {
+    await assert.rejects(conversations.interrupt('thread', key, id), { status: 409 });
+  }
+  assert.equal(count('turn/interrupt'), 0);
+  await conversations.interrupt('thread', next.key, next.turnId);
+  assert.deepEqual(calls.at(-1).params, { threadId: 'thread', turnId: 'two' });
+});
+
+test('normal sends never steer a known or newly discovered active turn', async t => {
+  const { conversations, count, activate } = fixture(t);
+  activate('desktop');
+  await assert.rejects(conversations.send('thread', 'first'), { status: 409 });
+  await assert.rejects(conversations.send('thread', 'second'), { status: 409 });
+  assert.equal(conversations.run('thread').turnId, 'desktop');
+  assert.equal(count('turn/steer'), 0);
+  assert.equal(count('turn/start'), 0);
+  await conversations.steer('thread', 'desktop', 'explicit');
+  assert.equal(count('turn/steer'), 1);
+});
+
+test('a failed preflight is not broadcast as a submitted prompt', async t => {
+  const { conversations, count, handlers } = fixture(t);
+  handlers.set('model/list', () => ({ data: [] }));
+  const updates = [];
+  conversations.on('changed', id => updates.push(conversations.run(id)));
+  await assert.rejects(conversations.send('thread', 'draft', [], 'gone'), { status: 400 });
+  assert.equal(count('turn/start'), 0);
+  assert.equal(conversations.run('thread'), null);
+  assert.deepEqual(updates, []);
+});
+
+test('a desktop turn announced during model validation wins over the pending send', async t => {
+  const { conversations, handlers, count, codex } = fixture(t);
+  const modelList = deferred();
+  handlers.set('model/list', () => modelList.promise);
+  const sending = conversations.send('thread', 'still a draft', [], 'model');
+  await settle();
+  assert.equal(conversations.run('thread'), null);
+  await assert.rejects(conversations.send('thread', 'second'), { status: 409 });
+  codex.emit('notification', 'turn/started', {
+    threadId: 'thread', turn: { id: 'desktop', status: 'inProgress', items: [] },
+  });
+  modelList.resolve({ data: [{ model: 'model' }] });
+  await assert.rejects(sending, { status: 409 });
+  assert.equal(count('turn/start'), 0);
+  assert.equal(count('turn/steer'), 0);
+  assert.equal(conversations.run('thread').turnId, 'desktop');
 });

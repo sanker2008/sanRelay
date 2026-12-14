@@ -74,7 +74,7 @@ public sealed partial class GlassApp : Application
             presenter.IsResizable = false;
             presenter.IsMaximizable = false;
         }
-        foreach (string name in new[] { "Remote", "Settings", "Refresh", "Toggle", "Copy", "Address", "Restart", "Launch" })
+        foreach (string name in new[] { "Remote", "Tail", "Settings", "Refresh", "Toggle", "Copy", "Address", "Restart", "Launch" })
             Find<Microsoft.UI.Xaml.Controls.Primitives.ButtonBase>(name).Click += (_, _) => commands.WriteLine(name);
         Find<ComboBox>("Adapters").SelectionChanged += (_, _) => {
             if (!rendering) commands.WriteLine("adapter:" + Find<ComboBox>("Adapters").SelectedIndex);

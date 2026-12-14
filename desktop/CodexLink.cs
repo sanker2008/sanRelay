@@ -150,9 +150,10 @@ internal sealed partial class ControlPanel : Form
         var remote = new Panel();
         var settings = new Panel();
         new RemotePages(remote, settings, runtime, name => computerName.Text = name);
-        Panel[] pages = { lan, remote, settings };
-        string[] names = { "局域网", "远程访问", "连接设置" };
-        string[] icons = { "wifi", "world", "settings" };
+        var tailPage = new Panel();
+        Panel[] pages = { lan, remote, tailPage, settings };
+        string[] names = { "局域网", "远程访问", "Tailscale", "连接设置" };
+        string[] icons = { "wifi", "world", "wifi", "settings" };
         navigation = new RadioButton[pages.Length];
         for (int i = 0; i < pages.Length; i++)
         {
@@ -252,6 +253,7 @@ internal sealed partial class ControlPanel : Form
 
         timer = new Timer { Interval = 750 };
         timer.Tick += (sender, args) => RefreshStatus();
+        BuildTailPage(tailPage);
         navigation[0].Click += (sender, args) => RestorePanel();
         if (startInTray) { ShowInTaskbar = false; WindowState = FormWindowState.Minimized; }
         else if (useGlass && File.Exists(GlassExecutable)) { ShowInTaskbar = false; Opacity = 0; }
@@ -342,7 +344,7 @@ internal sealed partial class ControlPanel : Form
     private void StartPanel()
     {
         RefreshStatus();
-        RefreshAdapters(lastAddress);
+        RefreshAdapters(PreferredAddress(ReadSnapshot<WebSnapshot>("web")));
         RefreshStatus();
         timer.Start();
         WebSnapshot previous = ReadSnapshot<WebSnapshot>("web");
@@ -476,7 +478,18 @@ internal sealed partial class ControlPanel : Form
         adapters.Items.Clear();
         adapters.Items.AddRange(choices);
         int index = Array.FindIndex(choices, choice => choice.Address.Equals(preferred));
-        if (choices.Length > 0) adapters.SelectedIndex = Math.Max(index, 0);
+        // Never substitute a different LAN interface for one that disappeared.
+        adapters.SelectedIndex = index >= 0 ? index : preferred == null ? 0 : choices.Length - 1;
+    }
+
+    private IPAddress PreferredAddress(WebSnapshot web)
+    {
+        IPAddress saved;
+        if (web != null && web.enabled && BackendRunning(web.pid))
+            return IPAddress.TryParse(web.address, out saved) ? saved : IPAddress.Loopback;
+        if (web != null && !String.IsNullOrEmpty(web.lastAddress))
+            return IPAddress.TryParse(web.lastAddress, out saved) ? saved : IPAddress.Loopback;
+        return lastAddress ?? (web == null ? null : IPAddress.Loopback);
     }
 
     private static string ReadSharedFile(string path)
@@ -491,7 +504,7 @@ internal sealed partial class ControlPanel : Form
         FileInfo log = new FileInfo(Path.Combine(runtime, "server.log"));
         if (!log.Exists || (log.LastWriteTimeUtc == logTimestamp && log.Length == logLength)) return;
         string[] lines = ReadSharedFile(log.FullName).Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-        Match header = StartupAddress.Match(lines.FirstOrDefault() ?? "");
+        Match header = StartupAddress.Match(lines.LastOrDefault(line => StartupAddress.IsMatch(line)) ?? "");
         lastAddress = null;
         if (header.Success) IPAddress.TryParse(header.Groups["ip"].Value, out lastAddress);
         Match newestCode = PairingCode.Match(lines.LastOrDefault() ?? "");
@@ -542,9 +555,11 @@ internal sealed partial class ControlPanel : Form
 
     private sealed class WebSnapshot
     {
+        public int? gatewayPid { get; set; }
         public int pid { get; set; }
         public bool enabled { get; set; }
         public bool ready { get; set; }
+        public string lastAddress { get; set; }
         public string address { get; set; }
     }
 
@@ -566,6 +581,7 @@ internal sealed partial class ControlPanel : Form
             return new JavaScriptSerializer().Deserialize<T>(state);
         }
         catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
         catch (ArgumentException) { return null; }
         catch (InvalidOperationException) { return null; }
     }
@@ -619,6 +635,11 @@ internal sealed partial class ControlPanel : Form
         catch (IOException) { return; }
 
         serviceEnabled = web == null ? running != null : web.enabled;
+        if (serviceEnabled) {
+            var current = adapters.SelectedItem as Adapter;
+            var preferred = running ?? PreferredAddress(web);
+            if (current == null || !current.Address.Equals(preferred)) RefreshAdapters(preferred);
+        }
         if ((action == "start" && running != null) || (action == "stop" && !serviceEnabled))
         {
             action = null;
@@ -705,6 +726,9 @@ internal sealed partial class ControlPanel : Form
             string parameters = " -Port " + Port;
             if (restart)
             {
+                var snapshot = ReadSnapshot<WebSnapshot>("web");
+                if (snapshot == null || !BackendRunning(snapshot.pid)) throw new InvalidOperationException("请刷新网页服务状态后再重启。");
+                if (snapshot.enabled) RefreshAdapters(PreferredAddress(snapshot));
                 parameters += " -Restart -Address " + SelectedAddress();
                 action = "restart";
             }
@@ -754,23 +778,130 @@ internal sealed partial class ControlPanel : Form
 
         try
         {
-            ProcessStartInfo launch = Hidden("node.exe", Quote(Path.Combine(project, "lib", "qr.mjs")) + " " + Quote(url) + " 5");
-            launch.RedirectStandardOutput = true;
-            using (Process process = Process.Start(launch))
-            {
-                string encoded = process.StandardOutput.ReadToEnd();
-                process.WaitForExit();
-                if (process.ExitCode != 0) throw new InvalidOperationException();
-                using (MemoryStream bytes = new MemoryStream(Convert.FromBase64String(encoded)))
-                using (Image image = Image.FromStream(bytes))
-                    qr.Image = new Bitmap(image);
-            }
+            qr.Image = MakeQr(url);
         }
         catch (Exception)
         {
             placeholder.Text = "二维码暂不可用，可复制下方地址。";
             placeholder.Visible = true;
         }
+    }
+
+    private Image MakeQr(string url)
+    {
+        ProcessStartInfo launch = Hidden("node.exe", Quote(Path.Combine(project, "lib", "qr.mjs")) + " " + Quote(url) + " 5");
+        launch.RedirectStandardOutput = true;
+        using (Process process = Process.Start(launch))
+        {
+            string encoded = process.StandardOutput.ReadToEnd();
+            process.WaitForExit();
+            if (process.ExitCode != 0) throw new InvalidOperationException();
+            using (MemoryStream bytes = new MemoryStream(Convert.FromBase64String(encoded)))
+            using (Image image = Image.FromStream(bytes))
+                return new Bitmap(image);
+        }
+    }
+
+    private sealed class TailState
+    {
+        public int backendPid { get; set; }
+        public string revision { get; set; }
+        public int pid { get; set; }
+        public bool enabled { get; set; }
+        public string url { get; set; }
+        public string message { get; set; }
+    }
+
+    private bool TailEnabled(out string revision)
+    {
+        var preference = ReadSnapshot<Dictionary<string, object>>("tailscale");
+        object value;
+        revision = preference != null && preference.TryGetValue("revision", out value) ? value as string : null;
+        return preference != null && preference.TryGetValue("enabled", out value) && value is bool && (bool)value;
+    }
+
+    private static bool TailConfirmed(WebSnapshot web, TailState state, bool enabled, string revision)
+    {
+        return web != null && web.enabled && web.ready && state != null && web.gatewayPid == state.pid &&
+            web.pid == state.backendPid && state.enabled == enabled && state.revision == revision &&
+            BackendRunning(web.pid) && BackendRunning(state.pid);
+    }
+
+    private void BuildTailPage(Panel page)
+    {
+        string file = Path.Combine(runtime, "tailscale-" + Port + ".json");
+        var card = new Panel { BackColor = Color.White };
+        card.SetBounds(0, 0, 470, 204);
+        card.Paint += PaintPairingSurface;
+        page.Controls.Add(card);
+        var image = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, AccessibleName = "Tailscale 配对二维码" };
+        image.SetBounds(6, 6, 192, 192);
+        card.Controls.Add(image);
+        var empty = AddLabel(card, "连接后显示二维码", 6, 6, 192, 192, ContentAlignment.MiddleCenter);
+        empty.ForeColor = Muted;
+        var status = AddLabel(card, "", 205, 14, 254, 42);
+        status.ForeColor = Accent;
+        AddLabel(card, "网页配对码", 205, 65, 245, 28).ForeColor = Muted;
+        var code = AddLabel(card, "—", 205, 93, 250, 48);
+        code.Font = new Font("Consolas", 23F, FontStyle.Bold);
+        var change = AddButton(card, "开启 Tailscale", 205, 152, 174, 34, Accent, Color.White);
+        var link = AddLabel(page, "", 6, 217, 336, 34);
+        var copyLink = AddButton(page, "复制地址", 348, 217, 108, 34, CopySoft, Muted);
+        var info = AddLabel(page, "", 6, 263, 455, 54);
+        info.ForeColor = Muted;
+        AddLabel(page, "手机和电脑需安装 Tailscale 并加入同一网络。\r\n仅向可信设备开放，关闭此入口不影响局域网和公网中继。", 6, 324, 460, 70).ForeColor = Muted;
+        string shown = null;
+        Action render = () => {
+            if (!page.Visible) return;
+            string revision;
+            bool enabled = TailEnabled(out revision);
+            var web = ReadSnapshot<WebSnapshot>("web");
+            var state = ReadSnapshot<TailState>("tail-status");
+            bool ready = currentUrl != null && TailConfirmed(web, state, enabled, revision);
+            bool pending = !ready && (currentUrl != null || (web != null && web.gatewayPid.HasValue && BackendRunning(web.gatewayPid.Value)));
+            string url = ready && enabled ? state.url : null;
+            bool online = !String.IsNullOrEmpty(url);
+            change.Text = enabled ? "关闭 Tailscale" : "开启 Tailscale";
+            status.Text = pending ? (enabled ? "正在开启，等待确认" : "正在关闭，等待确认") : !enabled ? "未开启" : online ? "Tailscale 已连接" : "等待连接";
+            info.Text = pending ? "等待网页服务确认，若长时间无响应请重启网页服务。" :
+                !enabled ? "无需自建服务器。开启后通过 Tailscale 地址访问。" :
+                !ready ? "请先在「局域网」启动网页服务。" : online ? "用手机扫码打开网页，输入上方 8 位配对码。" : state.message;
+            code.Text = online ? pin.Text : "—";
+            copyLink.Enabled = online;
+            if (shown == url) return;
+            shown = url;
+            link.Text = url ?? "";
+            if (image.Image != null) image.Image.Dispose();
+            image.Image = null;
+            if (online) {
+                try { image.Image = MakeQr(url); }
+                catch { empty.Text = "请复制下方地址"; }
+            }
+            image.Visible = image.Image != null;
+            empty.Visible = !image.Visible;
+        };
+        change.Click += (sender, args) => {
+            try {
+                Directory.CreateDirectory(runtime);
+                string revision;
+                var preference = new { enabled = !TailEnabled(out revision), revision = Guid.NewGuid().ToString("N") };
+                string temp = file + "." + preference.revision + ".tmp";
+                try {
+                    File.WriteAllText(temp, new JavaScriptSerializer().Serialize(preference), new UTF8Encoding(false));
+                    if (File.Exists(file)) File.Replace(temp, file, null);
+                    else File.Move(temp, file);
+                } finally { if (File.Exists(temp)) File.Delete(temp); }
+                render();
+            } catch (Exception ex) { MessageBox.Show(ex.Message, "无法保存 Tailscale 设置"); }
+        };
+        copyLink.Click += (sender, args) => {
+            try { Clipboard.SetText(link.Text); }
+            catch { MessageBox.Show(link.Text, "请手动复制地址"); }
+        };
+        image.Visible = false;
+        page.VisibleChanged += (sender, args) => render();
+        timer.Tick += (sender, args) => render();
+        page.Disposed += (sender, args) => { if (image.Image != null) image.Image.Dispose(); };
     }
 
     private ProcessStartInfo Hidden(string filename, string arguments)

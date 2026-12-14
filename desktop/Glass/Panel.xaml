@@ -20,6 +20,7 @@
           <StackPanel Orientation="Horizontal" Spacing="11"><BitmapIcon UriSource="ms-appx:///icons/wifi.png" Width="20" Height="20" Foreground="#15599C"/><TextBlock Text="局域网" FontWeight="SemiBold"/></StackPanel>
         </Border>
         <Button x:Name="Remote" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="13,10"><StackPanel Orientation="Horizontal" Spacing="11"><BitmapIcon UriSource="ms-appx:///icons/world.png" Width="20" Height="20"/><TextBlock Text="远程访问"/></StackPanel></Button>
+        <Button x:Name="Tail" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="13,10"><StackPanel Orientation="Horizontal" Spacing="11"><BitmapIcon UriSource="ms-appx:///icons/wifi.png" Width="20" Height="20"/><TextBlock Text="Tailscale"/></StackPanel></Button>
         <Button x:Name="Settings" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="13,10"><StackPanel Orientation="Horizontal" Spacing="11"><BitmapIcon UriSource="ms-appx:///icons/settings.png" Width="20" Height="20"/><TextBlock Text="连接设置"/></StackPanel></Button>
       </StackPanel>
       <StackPanel VerticalAlignment="Bottom" Margin="13,0" Spacing="4"><TextBlock x:Name="Service" FontWeight="SemiBold"/><TextBlock x:Name="Presence" FontSize="12" Foreground="#475665"/></StackPanel>

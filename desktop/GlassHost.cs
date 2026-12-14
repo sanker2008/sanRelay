@@ -113,10 +113,10 @@ internal sealed partial class ControlPanel
             return;
         }
         if (!glassReady) return;
-        if (command == "Remote" || command == "Settings")
+        if (command == "Tail" || command == "Remote" || command == "Settings")
         {
             WriteGlass("hide");
-            navigation[command == "Remote" ? 1 : 2].Checked = true;
+            navigation[command == "Remote" ? 1 : command == "Tail" ? 2 : 3].Checked = true;
             ShowLegacyPanel();
             return;
         }

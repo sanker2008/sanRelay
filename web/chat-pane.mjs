@@ -23,7 +23,6 @@ const isRunning = (run) => run?.status === 'starting' || run?.status === 'inProg
 const threadPath = (id, action = '') => '/api/threads/' + id + (action ? '/' + action : '');
 const draftPrefix = 'codex-link.draft:' + location.pathname + ':';
 const memoryDrafts = new Map();
-const sendingThreads = new Set();
 const imageCacheLimit = 32 * 1024 * 1024;
 const maxConcurrentImageLoads = 4;
 const retryImageDelays = [800, 2000, 4500];
@@ -320,6 +319,11 @@ export function mountChatPane(root, provider, api, navigate) {
     cursor: null, events: null, reconnect: null, run: null, selection: 0, refreshing: 0, conversationRequest: null,
     sending: false, stopping: false, steered: false, chatLoading: false, readingImages: false, attachments: [],
   };
+  // Keep image data in this pane only, never in localStorage or across sign-outs.
+  const sendingThreads = new Map();
+  const imageDrafts = new Map();
+  const sendErrors = new Map();
+  let runVersion = 0;
   function readDraft(id) {
     if (memoryDrafts.has(id)) return memoryDrafts.get(id);
     try { return localStorage.getItem(draftPrefix + id) ?? ''; } catch { return ''; }
@@ -336,7 +340,13 @@ export function mountChatPane(root, provider, api, navigate) {
   window.addEventListener('storage', ({ key }) => {
     if (key === null || key.startsWith(draftPrefix)) renderList();
   });
+  function clearSendError() {
+    const id = state.selected?.id;
+    if ($('chat-error').textContent === sendErrors.get(id)) $('chat-error').textContent = '';
+    sendErrors.delete(id);
+  }
   $('message').addEventListener('input', () => {
+    clearSendError();
     if (state.selected) writeDraft(state.selected.id, $('message').value);
   });
   let projectLoad = 0;
@@ -355,6 +365,7 @@ export function mountChatPane(root, provider, api, navigate) {
   }, { root: $('transcript'), rootMargin: '96px 0px' }) : null;
 
   function setThreadRun(run) {
+    runVersion++;
     state.run = run;
     const thread = state.threads.find(entry => entry.id === state.selected?.id);
     if (!thread || !run) return;
@@ -382,7 +393,7 @@ export function mountChatPane(root, provider, api, navigate) {
       button.dataset.threadId = thread.id;
       button.setAttribute('aria-current', String(state.selected?.id === thread.id));
       const title = element('span', 'thread-title', thread.title);
-      if (readDraft(thread.id).trim()) title.prepend(element('span', 'thread-draft', '草稿'));
+      if (readDraft(thread.id).trim() || imageDrafts.has(thread.id)) title.prepend(element('span', 'thread-draft', '草稿'));
       const sub = element('span', 'thread-sub');
       const source = sourceBadge(thread);
       if (source) {
@@ -716,6 +727,7 @@ export function mountChatPane(root, provider, api, navigate) {
       remove.setAttribute('aria-label', '移除图片');
       remove.append(icon('x'));
       remove.addEventListener('click', () => {
+        clearSendError();
         state.attachments = state.attachments.filter((item) => item !== attachment);
         renderAttachments();
         renderChat();
@@ -736,6 +748,7 @@ export function mountChatPane(root, provider, api, navigate) {
       return;
     }
     const selection = state.selection;
+    clearSendError();
     state.readingImages = true;
     $('chat-error').textContent = '';
     renderChat();
@@ -758,6 +771,7 @@ export function mountChatPane(root, provider, api, navigate) {
   }
 
   function clearSelection() {
+    if (state.selected && state.attachments.length) imageDrafts.set(state.selected.id, state.attachments);
     disconnectEvents();
     state.conversationRequest?.abort();
     state.conversationRequest = null;
@@ -793,7 +807,10 @@ export function mountChatPane(root, provider, api, navigate) {
     state.selected = result.thread;
     const ids = new Set(result.turns.map((turn) => turn.id));
     if (preserveOlder && (latestOnly || !ids.size || state.turns.some((turn) => ids.has(turn.id)))) {
-      state.turns = [...state.turns.filter((turn) => !ids.has(turn.id)), ...result.turns];
+      // A persisted AGY step replaces its transient ACP turn, including its old ID.
+      const overlap = state.turns.findIndex(turn => ids.has(turn.id));
+      const older = isAgy && !latestOnly && overlap >= 0 ? state.turns.slice(0, overlap) : state.turns;
+      state.turns = [...older.filter((turn) => !ids.has(turn.id)), ...result.turns];
     } else {
       state.turns = result.turns;
       state.cursor = result.cursor;
@@ -868,7 +885,11 @@ export function mountChatPane(root, provider, api, navigate) {
     events.addEventListener('run-patch', (event) => {
       if (!current()) return;
       const { key, fields, updates } = JSON.parse(event.data);
-      if (state.run?.key !== key) return;
+      if (state.run?.key !== key) {
+        // A delta without its baseline is not usable. A fresh stream starts with a full run.
+        resyncRun();
+        return;
+      }
       const messages = new Map(state.run.messages.map((message) => [message.id, message]));
       // Desktop confirmation replaces the temporary Antigravity turn and its placeholder.
       if (id.startsWith('agy-') && fields.turnId && fields.turnId !== state.run.turnId) {
@@ -924,6 +945,10 @@ export function mountChatPane(root, provider, api, navigate) {
     state.selected = thread;
     $('message').value = readDraft(thread.id);
     state.sending = sendingThreads.has(thread.id);
+    state.attachments = imageDrafts.get(thread.id) ?? [];
+    imageDrafts.delete(thread.id);
+    renderAttachments();
+    $('chat-error').textContent = sendErrors.get(thread.id) ?? '';
     state.chatLoading = true;
     root.dataset.view = 'chat';
     $('conversation').hidden = false;
@@ -1064,6 +1089,7 @@ export function mountChatPane(root, provider, api, navigate) {
     const custom = isAgy && $('workspace').value === customWorkspaceValue;
     input.hidden = input.labels[0].hidden = !custom;
     input.required = custom;
+    input.disabled = !custom;
     if (custom && !input.value.trim()) {
       try { input.value = localStorage.getItem(customWorkspaceKey) ?? ''; } catch {}
     }
@@ -1106,6 +1132,14 @@ export function mountChatPane(root, provider, api, navigate) {
       }
     }
     const workspaceSelect = $('workspace');
+    workspaceSelect.disabled = workspaceSelect.hidden = workspaceSelect.labels[0].hidden = native;
+    workspaceSelect.required = !isAgy;
+    if (native) {
+      workspaceSelect.replaceChildren();
+      syncCustomWorkspace();
+      note.textContent += ' 工作目录由桌面端决定；如需指定目录，请选择 CLI Project。';
+      return;
+    }
     if (isAgy) {
       const options = [];
       const seen = new Set();
@@ -1116,28 +1150,14 @@ export function mountChatPane(root, provider, api, navigate) {
         seen.add(key);
         options.push(new Option(label, path));
       };
-      if (ungroupedDesktop) {
-        options.push(new Option('不指定目录', ''));
-        for (const item of state.projects) {
-          for (const rootPath of item.roots ?? []) {
-            addDirectory(rootPath, projectPath(item.name) ? rootPath : item.name + ' · ' + rootPath);
-          }
+      for (const item of state.projects) {
+        for (const rootPath of item.roots ?? []) {
+          addDirectory(rootPath, projectPath(item.name) ? rootPath : item.name + ' · ' + rootPath);
         }
-        addDirectory(state.workspace);
-        for (const { cwd } of state.threads) addDirectory(cwd);
-      } else if (project) {
-        for (const rootPath of project.roots) addDirectory(rootPath);
-        if (!options.length) options.push(new Option('使用桌面项目的默认环境', ''));
-      } else {
-        for (const item of state.projects) {
-          for (const rootPath of item.roots ?? []) {
-            addDirectory(rootPath, projectPath(item.name) ? rootPath : item.name + ' · ' + rootPath);
-          }
-        }
-        addDirectory(state.workspace);
-        for (const { cwd } of state.threads) addDirectory(cwd);
-        if (!options.length) options.push(new Option('服务工作目录', ''));
       }
+      addDirectory(state.workspace);
+      for (const { cwd } of state.threads) addDirectory(cwd);
+      if (!options.length) options.push(new Option('服务工作目录', ''));
       options.push(new Option('手动输入其他目录…', customWorkspaceValue));
       workspaceSelect.replaceChildren(...options);
       syncCustomWorkspace();
@@ -1187,11 +1207,7 @@ export function mountChatPane(root, provider, api, navigate) {
     else select.replaceChildren(new Option('未分组', ''), ...projects.map(({ id, name }) => new Option(name, id)));
     updateWorkspaceOptions();
     select.hidden = $('project').labels[0].hidden = false;
-    $('workspace').required = !isAgy;
-    if (isAgy && !$('workspace').options.length) $('workspace').add(new Option('服务工作目录', ''));
     select.disabled = false;
-    $('workspace').disabled = false;
-    $('workspace-custom').disabled = false;
     $('new-create').disabled = select.selectedOptions[0]?.disabled === true;
   }
 
@@ -1266,7 +1282,7 @@ export function mountChatPane(root, provider, api, navigate) {
     void during(event.currentTarget, async () => {
       const { thread } = await api(listPath, {
         projectId: projectId || undefined,
-        cwd: cwd || undefined,
+        cwd: isAgy && projectId ? undefined : cwd || undefined,
         model: isAgy && projectId ? $('desktop-model').value || undefined : undefined,
       });
       if (isAgy) {
@@ -1405,7 +1421,9 @@ export function mountChatPane(root, provider, api, navigate) {
         (isAgy && (!state.selected.desktop || !turnId.startsWith('step-'))))) return;
     const { id } = state.selected;
     const selection = state.selection;
-    sendingThreads.add(id);
+    const submission = { attachments, version: runVersion };
+    sendingThreads.set(id, submission);
+    sendErrors.delete(id);
     state.sending = true;
     if (!running) state.steered = false;
     $('chat-error').textContent = '';
@@ -1416,7 +1434,7 @@ export function mountChatPane(root, provider, api, navigate) {
     try {
       if (running && !isAgy) {
         await api(threadPath(id, 'steer'), { ...payload, turnId });
-        if (selection === state.selection) {
+        if (selection === state.selection && composerRun()?.turnId === turnId && isRunning(composerRun())) {
           state.steered = true;
         }
       } else {
@@ -1425,31 +1443,44 @@ export function mountChatPane(root, provider, api, navigate) {
           ...payload, turnId: running ? turnId : undefined, model: selectedModel?.id,
           reasoningEffort: selectedModel?.reasoningEffort, fileAccess: isAgy ? undefined : savedAccess(id) || undefined,
         });
+        if (sendingThreads.get(id) !== submission) return;
         if (selectedModel && (!selectedModel.id || modelApplied) && (!selectedModel.reasoningEffort || reasoningEffortApplied) &&
             modelChoices.get(id) === selectedModel) modelChoices.delete(id);
         if (selection === state.selection) {
-          if (modelApplied && selectedModel?.id && state.selected.model !== selectedModel.id) {
+          // HTTP confirms submission; a newer SSE snapshot always owns the display.
+          const unchanged = runVersion === submission.version;
+          const sameRun = state.run?.key === run?.key;
+          if ((unchanged || sameRun) && modelApplied && selectedModel?.id && state.selected.model !== selectedModel.id) {
             state.selected.model = selectedModel.id;
             state.selected.reasoningEffort = null;
           }
-          if (reasoningEffortApplied) state.selected.reasoningEffort = selectedModel?.reasoningEffort;
-          if (state.run?.key !== run.key) setThreadRun(run);
+          if ((unchanged || sameRun) && reasoningEffortApplied) state.selected.reasoningEffort = selectedModel?.reasoningEffort;
+          if (unchanged && !sameRun) setThreadRun(run);
           if (running) void readLatest(id, selection, true).catch(() => {});
         }
       }
+      if (sendingThreads.get(id) !== submission) return;
       if (readDraft(id) === draft) writeDraft(id, '');
       if (state.selected?.id === id && $('message').value === draft) $('message').value = '';
     } catch (error) {
-      if (selection !== state.selection) return;
+      if (sendingThreads.get(id) !== submission) return;
+      sendErrors.set(id, messageError(error));
+      if (state.selected?.id !== id) {
+        if (attachments.length) imageDrafts.set(id, attachments);
+        renderList();
+        return;
+      }
       state.attachments = attachments;
       renderAttachments();
-      if (error.code === 'thread_in_use') state.run = null;
-      $('chat-error').textContent = messageError(error);
+      $('chat-error').textContent = sendErrors.get(id);
+      if (error.status === 409) resyncRun();
     } finally {
-      sendingThreads.delete(id);
-      if (state.selected?.id === id) {
-        state.sending = false;
-        renderChat(true);
+      if (sendingThreads.get(id) === submission) {
+        sendingThreads.delete(id);
+        if (state.selected?.id === id) {
+          state.sending = false;
+          renderChat(true);
+        }
       }
     }
   }
@@ -1468,12 +1499,17 @@ export function mountChatPane(root, provider, api, navigate) {
 
   $('stop').addEventListener('click', async () => {
     const selection = state.selection;
+    const { key: expectedRunKey, turnId } = state.run ?? {};
+    if (!expectedRunKey || !turnId) return;
     state.stopping = true;
     renderChat();
     try {
-      await api(threadPath(state.selected.id, 'stop'), {});
+      await api(threadPath(state.selected.id, 'stop'), { expectedRunKey, turnId });
     } catch (error) {
-      if (selection === state.selection) $('chat-error').textContent = error.message;
+      if (selection === state.selection) {
+        $('chat-error').textContent = error.message;
+        if (error.status === 409) resyncRun();
+      }
     } finally {
       if (selection === state.selection) {
         state.stopping = false;
@@ -1503,6 +1539,11 @@ export function mountChatPane(root, provider, api, navigate) {
       if (selection === state.selection) $('older').disabled = false;
     }
   });
+
+  function resyncRun() {
+    disconnectEvents();
+    if (state.selected && !document.hidden && !paused) observe(state.selected.id, state.selection, true);
+  }
 
   function disconnectEvents() {
     thumbnailObserver?.disconnect();
@@ -1570,6 +1611,9 @@ export function mountChatPane(root, provider, api, navigate) {
       state.desktop = null;
       state.workspace = '';
       clearSelection();
+      imageDrafts.clear();
+      sendErrors.clear();
+      sendingThreads.clear();
       renderList();
     },
     pollList() {

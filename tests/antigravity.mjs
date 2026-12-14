@@ -234,7 +234,11 @@ test('permission decisions are tied to the current session and request, stop can
   assert.deepEqual(replies.pop(), { outcome: 'selected', optionId: 'deny' });
   assert.throws(() => backend.decide(id, key, 'once'), { status: 409 });
   agent.permission(reply => replies.push(reply));
-  backend.interrupt(id);
+  const viewed = backend.run(id);
+  assert.throws(() => backend.interrupt(id), { status: 409 });
+  assert.throws(() => backend.interrupt(id, 'stale', viewed.turnId), { status: 409 });
+  assert.equal(agent.requests.some(request => request.method === 'session/cancel'), false);
+  backend.interrupt(id, viewed.key, viewed.turnId);
   assert.deepEqual(agent.requests.at(-1), { method: 'session/cancel', params: { sessionId: id } });
   assert.deepEqual(replies.pop(), { outcome: 'cancelled' });
   assert.equal(backend.run(id).permission, null);
@@ -344,7 +348,11 @@ test('native desktop receives both turns on the same ID and reopens from disk af
   t.after(() => backend.close());
   assert.deepEqual((await backend.projects()).map(p => [p.name, p.bound]), [['Beta', true], ['Alpha', false]]);
   await assert.rejects(backend.create(cwd, randomUUID(), 'unknown project'), { status: 409 });
-  const emptyDesktop = await backend.create(cwd, second);
+  await assert.rejects(backend.create(cwd, second), { status: 400 });
+  await assert.rejects(backend.create(cwd, outsideProjectId), { status: 400 });
+  assert.deepEqual(calls, []);
+  const emptyDesktop = await backend.create(undefined, second);
+  assert.equal(emptyDesktop.cwd, '');
   assert.equal(emptyDesktop.id, 'agy-' + desktop.id);
   assert.equal(emptyDesktop.source, 'desktop');
   assert.equal(emptyDesktop.title, '新会话');
@@ -361,7 +369,9 @@ test('native desktop receives both turns on the same ID and reopens from disk af
   ];
   const persist = () => desktopStore.transcript(desktop.id, steps);
   await persist();
-  assert.equal((await backend.read(desktop.id)).turns[0].messages[0].text, 'hello');
+  const confirmed = await backend.read(desktop.id);
+  assert.equal(confirmed.thread.cwd, cwd);
+  assert.equal(confirmed.turns[0].messages[0].text, 'hello');
   await backend.send(desktop.id, 'follow-up');
   assert.deepEqual(calls.at(-1), ['message', desktop.id, 'follow-up']);
   await desktopStore.save(desktop.id, { status: 'CASCADE_RUN_STATUS_RUNNING', active: 1 });
@@ -431,7 +441,7 @@ test('guard refusal leaves local browser working and starts no upstream', async 
   assert.deepEqual(scopes, []);
   await assert.rejects(backend.send(desktop.id, 'no'), error => error === failure);
   await assert.rejects(backend.send(cli.id, 'no'), error => error === failure);
-  await assert.rejects(backend.create(cwd, project, 'no'), error => error === failure);
+  await assert.rejects(backend.create(undefined, project, 'no'), error => error === failure);
   await assert.rejects(backend.create(cwd), error => error === failure);
   assert.deepEqual(scopes, ['desktop', 'cli', 'desktop', 'cli']);
   assert.deepEqual(cli.requests, []);
@@ -736,4 +746,76 @@ test('extracts Antigravity USER_INPUT.media, truncated transcript_full, GENERATE
   assert.match(Object.values(acpMsg.imageSources)[0], /^\/api\/images\/[a-f0-9]{64}\.png$/);
   assert.match(acpMsg.images[0], /^\/api\/images\/[a-f0-9]{64}\.jpeg$/);
   cli.finish({ stopReason: 'end_turn' });
+});
+
+const transcriptRows = (...pairs) => pairs.flatMap(([question, answer], i) => [
+  { step_index: 2 * i, type: 'USER_INPUT', content: question },
+  ...(answer ? [{ step_index: 2 * i + 1, type: 'PLANNER_RESPONSE', content: answer }] : []),
+]);
+
+test('desktop history notifies once for fast idle turns and late final answers', async t => {
+  const root = await profiles(t);
+  const desktop = await profileStore(root, 'antigravity');
+  const id = randomUUID();
+  const backend = new Antigravity(process.cwd(), {}, { clients: [], desktopDir: desktop.directory });
+  t.after(() => backend.close());
+  const save = status => desktop.save(id, { status: 'CASCADE_RUN_STATUS_' + status });
+  const initial = ['start', 'answer'], quick = ['fast', 'done'];
+  await save('IDLE');
+  await desktop.transcript(id, transcriptRows(initial));
+  await backend.read(id);
+  const events = [];
+  backend.on('historyChanged', key => events.push(key));
+  await desktop.transcript(id, transcriptRows(initial, quick));
+  await backend.follow(id);
+  await backend.follow(id);
+  assert.deepEqual(events, ['agy-' + id]);
+  await save('RUNNING');
+  await desktop.transcript(id, transcriptRows(initial, quick, ['next']));
+  await backend.follow(id);
+  await save('IDLE');
+  await backend.follow(id);
+  events.length = 0;
+  await desktop.transcript(id, transcriptRows(initial, quick, ['next', 'late']));
+  await backend.follow(id);
+  await backend.follow(id);
+  assert.deepEqual(events, ['agy-' + id]);
+  assert.equal(backend.run(id).messages.at(-1).text, 'late');
+});
+
+test('loaded CLI follows external history without losing or duplicating unflushed ACP turns', async t => {
+  const root = await profiles(t);
+  const cli = await profileStore(root, 'antigravity-cli');
+  const agent = new Agent(), { id } = agent;
+  const call = agent.call.bind(agent);
+  agent.call = async (method, params) => {
+    if (method === 'session/load') {
+      agent.loads++;
+      return { models: { currentModelId: 'one', availableModels: [{ modelId: 'one' }] } };
+    }
+    if (method !== 'session/close') return call(method, params);
+  };
+  const backend = new Antigravity(process.cwd(), {}, { clients: agent, desktopDir: join(root.path, 'antigravity') });
+  t.after(() => backend.close());
+  const old = ['repeat', 'old'], other = ['other', 'new'];
+  await cli.save(id, { status: 'CASCADE_RUN_STATUS_IDLE' });
+  await cli.transcript(id, transcriptRows(old));
+  await backend.read(id);
+  await backend.models(id);
+  const events = [];
+  backend.on('historyChanged', key => events.push(key));
+  await cli.transcript(id, transcriptRows(old, other));
+  await backend.follow(id);
+  const texts = async () => (await backend.read(id)).turns.flatMap(turn => turn.messages.map(msg => msg.text));
+  assert.deepEqual(await texts(), [...old, ...other]);
+  assert.deepEqual(events, ['agy-' + id]);
+  await backend.send(id, 'repeat');
+  assert.equal(agent.loads, 2);
+  agent.chunk('agent', 'local');
+  agent.finish({ stopReason: 'end_turn' });
+  await tick();
+  for (const suffix of [[], [['repeat']], [['repeat', 'loc']], [['repeat', 'local']]]) {
+    await cli.transcript(id, transcriptRows(old, other, ...suffix));
+    assert.deepEqual(await texts(), [...old, ...other, 'repeat', 'local']);
+  }
 });

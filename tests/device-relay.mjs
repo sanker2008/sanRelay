@@ -4,6 +4,7 @@ import { fork, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { networkInterfaces } from 'node:os';
 import sharp from 'sharp';
+import { WebSocketServer } from 'ws';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, rm, readdir, rmdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -17,7 +18,7 @@ assert.equal(readPairingInvite(Buffer.from(JSON.stringify({ invite: exampleInvit
 for (const invalid of ['', 'null', '{}', '{"invite":42}']) assert.equal(readPairingInvite(invalid), null);
 
 const ids = [0, 1].map(() => randomBytes(8).toString('hex'));
-let origin = process.env.CLINK_TEST_ORIGIN,
+let origin = process.argv.includes('--timeouts') ? undefined : process.env.CLINK_TEST_ORIGIN,
   relay;
 const devices = [];
 const original = await sharp(randomBytes(2048 * 2048 * 3), { raw: { width: 2048, height: 2048, channels: 3 } }).png().toBuffer();
@@ -34,7 +35,22 @@ async function until(check) {
   throw Error('Timed out waiting for relay or device');
 }
 async function makeDevice(id) {
+  const cancelled = new Set();
   const local = createServer((req, res) => {
+    if (req.url.includes('partial') || req.url.endsWith('/silent')) res.on('close', () => cancelled.add(req.url));
+    if (req.url === '/api/threads/silent') return;
+    if (req.url === '/api/threads/partial' || req.url === '/api/images/partial.png') {
+      res.writeHead(200, { 'Content-Type': req.url.endsWith('.png') ? 'image/png' : 'application/json' });
+      res.write('{');
+      return;
+    }
+    if (req.url === '/api/events?keepalive') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('data: ready\n\n');
+      const timer = setInterval(() => res.write('data: heartbeat\n\n'), 15000);
+      res.on('close', () => clearInterval(timer));
+      return;
+    }
     if (req.url === '/api/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       res.write('data: ready\n\n');
@@ -48,7 +64,7 @@ async function makeDevice(id) {
   let launches = 0;
   const start = () => startDevice({ port: id, host: '127.0.0.1:8765', socketPath, gatewayToken: 'test',
     origin, control: desktopControl(id, '127.0.0.1', () => launches++) });
-  const d = { id, local, stop: start() };
+  const d = { id, local, cancelled, stop: start() };
   devices.push(d);
   async function manager(path = '/status', body, expected = 200) {
     const { url } = JSON.parse(await readFile(runtimeFile('manager', id)));
@@ -156,6 +172,65 @@ async function makeDevice(id) {
   Object.assign(d, { manager, get, cookie, phone: approved.phones[0].id, start });
   return d;
 }
+// Optional real-time checks. Do not shorten production timers or contact a configured relay.
+async function checkTimeouts(device) {
+  const probeId = randomBytes(8).toString('hex');
+  ids.push(probeId);
+  const silent = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(silent, 'listening');
+  let opens = 0;
+  silent.on('connection', peer => { opens++; peer.ping(); });
+  const stop = startDevice({ origin: 'http://127.0.0.1:' + silent.address().port, port: probeId });
+  try {
+    const manager = await until(async () => new URL(JSON.parse(await readFile(runtimeFile('manager', probeId))).url));
+    const manage = async path => (await fetch(new URL(path, manager), {
+      method: path === '/status' ? 'GET' : 'POST',
+      headers: { authorization: 'Bearer ' + manager.hash.slice(1), origin: manager.origin },
+    })).json();
+    const connected = once(silent, 'connection');
+    await manage('/enable');
+    const disconnected = once((await connected)[0], 'close');
+    await until(async () => (await manage('/status')).online);
+    const stream = await device.get('api/events?keepalive');
+    const reader = stream.body.getReader();
+    await reader.read();
+    const partial = async path => {
+      const response = await device.get(path);
+      assert.equal(response.status, 200);
+      await assert.rejects(response.arrayBuffer());
+    };
+    const timeout = (ms, message) => delay(ms, null, { ref: false }).then(() => assert.fail(message));
+    const heartbeats = async () => {
+      const start = Date.now();
+      while (Date.now() - start < 65_000) {
+        const result = await reader.read();
+        assert.equal(result.done, false);
+        assert.match(new TextDecoder().decode(result.value), /heartbeat/);
+      }
+    };
+    const reconnect = async () => {
+      await disconnected;
+      await until(async () => !(await manage('/status')).online);
+      await until(async () => opens === 2 && (await manage('/status')).online);
+    };
+    await Promise.race([timeout(90_000, 'heartbeat or reconnect timeout'), Promise.all([
+      heartbeats(), reconnect(),
+      Promise.race([timeout(58_000, 'idle response never closed'), Promise.all([
+        partial('api/threads/partial'), partial('api/images/partial.png'),
+        device.get('api/threads/silent').then(response => assert.equal(response.status, 504)),
+      ])]),
+    ])]);
+    assert.equal(device.cancelled.size, 3, 'relay must cancel all three stalled upstream requests');
+    assert.equal((await device.manager()).online, true);
+    await reader.cancel();
+    assert.equal((await device.get('api/threads')).status, 200);
+    console.log('PASS: silent and partial JSON/image deadlines, SSE heartbeats, silent socket reconnect');
+  } finally {
+    stop();
+    for (const socket of silent.clients) socket.terminate();
+    silent.close();
+  }
+}
 try {
   if (!origin) {
     const reservation = createServer();
@@ -176,6 +251,10 @@ try {
   await until(async () => (await fetch(origin + '/link/' + '0'.repeat(32) + '/')).ok);
   const a = await makeDevice(ids[0]),
     b = await makeDevice(ids[1]);
+  if (process.argv.includes('--timeouts')) {
+    assert.ok(relay, 'timeout tests require a local relay');
+    await checkTimeouts(a);
+  }
   const paneModule = await readFile(new URL('../web/chat-pane.mjs', import.meta.url), 'utf8');
   async function checkPaneModule(get) {
     const response = await get('chat-pane.mjs');

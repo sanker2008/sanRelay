@@ -267,3 +267,23 @@ test('extracts Codex imageGeneration items, mention parts, and deduplicates embe
   assert.match(result.turns[1].messages[0].images[0], /^\/api\/images\/[a-f0-9]{64}\.png$/);
   assert.equal(result.turns[1].messages[1].text, 'Generated without repeating path.');
 });
+
+test('large native images keep original bytes in both local and data URL paths', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'sanrelay-original-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const bytes = await sharp({ create: { width: 4800, height: 800, channels: 3, background: 'white' } })
+    .png({ compressionLevel: 0 }).toBuffer();
+  assert.ok(bytes.length > 10 * 1024 * 1024);
+  const store = new ImageStore(join(root, 'cache'));
+  const file = join(root, 'full.png');
+  await writeFile(file, bytes);
+  for (const src of [store.referenceLocal(file, undefined, root), store.preview('data:image/png;base64,' + bytes.toString('base64'))]) {
+    const name = basename(src);
+    const thumb = await store.thumbnail(name);
+    assert.equal(thumb.type, 'image/webp');
+    assert.ok(thumb.bytes.length < bytes.length);
+    const original = await store.read(name);
+    assert.equal(original.type, 'image/png');
+    assert.ok(original.bytes.equals(bytes));
+  }
+});

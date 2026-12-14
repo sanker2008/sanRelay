@@ -99,11 +99,10 @@ const server = createServer({ requestTimeout: 30000 }, async (req, res) => {
     const job = { ws, res, claim, promote, cookieName, pendingCookie, grant, path };
     pending.set(key, job);
     ws.jobs.add(key);
-    const timer = setTimeout(() => {
-      if (!res.headersSent) fail(res, 504, '电脑响应超时');
-    }, 50000);
+    // Sliding deadline: heartbeats keep SSE alive; partial bodies must also make progress.
+    job.timer = setTimeout(() => fail(res, 504, '电脑响应超时'), path === 'api/events' ? 60_000 : 50_000).unref();
     res.on('close', () => {
-      clearTimeout(timer);
+      clearTimeout(job.timer);
       pending.delete(key);
       ws.jobs.delete(key);
       if (ws.readyState === 1) ws.send(JSON.stringify({ cancel: key }));
@@ -166,6 +165,7 @@ server.on('upgrade', (req, socket, head) => {
         const job = pending.get(msg.key);
         if (!job || job.ws !== ws) return;
         const { res, path } = job;
+        if (res.destroyed || res.writableEnded) return;
         if (msg.abort) return res.destroy();
         if (msg.status) {
           const type = msg.type?.split(';')[0];
@@ -190,9 +190,11 @@ server.on('upgrade', (req, socket, head) => {
               job.pendingCookie + '=' + cookieOptions + '0',
             ]);
           }
+          job.timer.refresh();
           res.writeHead(msg.status, { 'Content-Type': type, 'X-Accel-Buffering': 'no' });
         }
         if (msg.data && res.headersSent) {
+          job.timer.refresh();
           if (res.writableLength > 1024 * 1024) return res.destroy();
           res.write(Buffer.from(msg.data, 'base64'), msg.drain && path.startsWith('api/images/') ? () => {
             if (ws.readyState === 1 && !res.destroyed) ws.send(JSON.stringify({ imageDrain: msg.key }));
