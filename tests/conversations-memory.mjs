@@ -42,6 +42,29 @@ function fixture(t, policy = {}) {
   return { codex, calls, handlers, conversations, complete };
 }
 
+test('paged lists keep local drafts, fill filtered pages and preserve the next upstream cursor', async t => {
+  const { conversations, handlers } = fixture(t);
+  handlers.set('thread/start', () => ({ thread: { id: 'draft', updatedAt: 10 } }));
+  await conversations.create();
+  const upstream = [
+    { id: 'one', updatedAt: 4 }, { id: 'nested', parentThreadId: 'one' },
+    { id: 'two', updatedAt: 3 }, { id: 'three', updatedAt: 2 }, { id: 'four', updatedAt: 1 },
+  ];
+  handlers.set('thread/list', ({ cursor, limit }) => {
+    const first = Number(cursor);
+    const end = first + limit;
+    return { data: upstream.slice(first, end), nextCursor: end < upstream.length ? String(end) : null };
+  });
+  const ids = page => page.threads.map(thread => thread.id);
+  assert.deepEqual(ids(await conversations.list(false, 2)), ['draft', 'one']);
+  const first = await conversations.list(false, 2, '');
+  assert.deepEqual(ids(first), ['draft', 'one', 'two']);
+  assert.equal(first.nextCursor, '3');
+  const last = await conversations.list(false, 2, first.nextCursor);
+  assert.deepEqual(ids(last), ['three', 'four']);
+  assert.equal(last.nextCursor, null);
+});
+
 test('finished message references expire without another send and history stays readable', async t => {
   const { conversations, complete } = fixture(t);
   await conversations.send('completed', 'prompt');

@@ -275,6 +275,13 @@ test('local profiles ignore mirrors and nested rows and report legacy history wi
   assert.deepEqual((await backend.list(1, 'desktop')).threads.map(t => t.id), ['agy-' + desktop.id]);
   assert.deepEqual((await backend.list(1, 'cli')).threads.map(t => t.id), ['agy-' + cli.id]);
   assert.deepEqual((await backend.list(10, 'cli')).threads.map(t => t.source), ['cli', 'ide', 'ide']);
+  const firstPage = await backend.list(2, 'cli', '');
+  assert.deepEqual(firstPage.threads.map(t => t.title), ['cli', 'legacy log']);
+  assert.equal(firstPage.nextCursor, '2');
+  const lastPage = await backend.list(2, 'cli', firstPage.nextCursor);
+  assert.deepEqual(lastPage.threads.map(t => t.title), ['empty']);
+  assert.equal(lastPage.nextCursor, null);
+  await assert.rejects(backend.list(2, 'cli', '-1'), { status: 400 });
   await assert.rejects(backend.read(legacy), { status: 409, code: 'agy_history_unavailable' });
   await assert.rejects(backend.read(cli.id), { status: 409, code: 'agy_history_unavailable' });
   assert.deepEqual((await backend.read(empty)).turns, []);
@@ -353,6 +360,7 @@ test('native desktop receives both turns on the same ID and reopens from disk af
   assert.deepEqual(calls, []);
   const emptyDesktop = await backend.create(undefined, second);
   assert.equal(emptyDesktop.cwd, '');
+  assert.equal(emptyDesktop.projectId, second);
   assert.equal(emptyDesktop.id, 'agy-' + desktop.id);
   assert.equal(emptyDesktop.source, 'desktop');
   assert.equal(emptyDesktop.title, '新会话');
@@ -371,6 +379,7 @@ test('native desktop receives both turns on the same ID and reopens from disk af
   await persist();
   const confirmed = await backend.read(desktop.id);
   assert.equal(confirmed.thread.cwd, cwd);
+  assert.equal((await backend.list(10, 'desktop')).threads.find(row => row.id === emptyDesktop.id).projectId, second);
   assert.equal(confirmed.turns[0].messages[0].text, 'hello');
   await backend.send(desktop.id, 'follow-up');
   assert.deepEqual(calls.at(-1), ['message', desktop.id, 'follow-up']);

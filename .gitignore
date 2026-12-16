@@ -1,4 +1,5 @@
 .runtime/
+/.playwright-mcp/
 /distribution.json
 /dist/
 node_modules/

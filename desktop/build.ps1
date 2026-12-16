@@ -18,7 +18,7 @@ $output = Join-Path $OutputDirectory 'Codex Link.exe'
 $icon = Join-Path $PSScriptRoot 'CodexLink.ico'
 $mark = Join-Path $project 'web/codex-link.png'
 $github = Join-Path $PSScriptRoot 'github-mark.png'
-$iconResources = foreach ($name in 'wifi', 'world', 'settings') {
+$iconResources = foreach ($name in 'wifi', 'world', 'link', 'settings') {
     "/resource:$(Join-Path $PSScriptRoot "icons/$name.png"),CodexLink.Icons.$name.png"
 }
 & $compiler /nologo /target:winexe /optimize+ /codepage:65001 "/out:$output" `

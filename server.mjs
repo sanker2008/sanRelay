@@ -318,7 +318,7 @@ async function handle(req, res) {
       if (!recentLimits.includes(limit)) throw new HttpError(400, '请选择受支持的会话数量。');
       const source = url.searchParams.get('source');
       if (source !== null && !['desktop', 'cli'].includes(source)) throw new HttpError(400, '请选择桌面或 CLI。');
-      return json(res, 200, await antigravity.list(limit, source));
+      return json(res, 200, await antigravity.list(limit, source, url.searchParams.get('cursor')));
     }
     const { cwd, projectId, firstMessage, model } = await body(req);
     return json(res, 201, { thread: await antigravity.create(
@@ -350,7 +350,9 @@ async function handle(req, res) {
     const archived = url.searchParams.get('archived') === '1';
     const requested = Number(url.searchParams.get('limit') ?? 20);
     if (!archived && !recentLimits.includes(requested)) throw new HttpError(400, '请选择受支持的会话数量。');
-    return json(res, 200, await conversations.list(archived, archived ? 20 : requested));
+    const cursor = archived ? null : url.searchParams.get('cursor');
+    if (cursor && cursor.length > 4096) throw new HttpError(400, '会话列表位置无效。');
+    return json(res, 200, await conversations.list(archived, archived ? 20 : requested, cursor));
   }
   if (path === '/api/projects' && req.method === 'GET') {
     return json(res, 200, { projects: await conversations.projects() });

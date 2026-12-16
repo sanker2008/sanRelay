@@ -33,14 +33,14 @@
             <TextBlock Text="局域网" FontSize="29" FontWeight="SemiBold" FontFamily="Segoe UI Variable Display"/>
             <TextBlock Grid.Column="1" x:Name="ComputerName" HorizontalTextAlignment="Right" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="#52606E"/>
           </Grid>
-          <Border Background="White" BorderBrush="#E1E7EC" BorderThickness="1" CornerRadius="16" Padding="14">
+          <Border Background="#EDF4FB" BorderBrush="#E1E7EC" BorderThickness="1" CornerRadius="16" Padding="14">
             <Grid ColumnSpacing="18">
               <Grid.ColumnDefinitions><ColumnDefinition Width="158"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
               <Grid Height="158"><Image x:Name="Qr" AutomationProperties.Name="手机访问二维码"/><TextBlock x:Name="QrHint" TextAlignment="Center" TextWrapping="Wrap" VerticalAlignment="Center"/></Grid>
               <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="5">
                 <TextBlock Text="扫码连接" FontSize="19" FontWeight="SemiBold"/>
-                <TextBlock Text="手机和电脑需连接同一局域网" Foreground="#52606E" FontSize="12" TextWrapping="Wrap"/>
-                <TextBlock Text="配对码" Margin="0,8,0,0" Foreground="#52606E" FontSize="12"/>
+                <TextBlock Text="手机和电脑连接同一局域网或 Tailscale 网络" Foreground="#52606E" FontSize="12" TextWrapping="Wrap"/>
+                <TextBlock Text="配对码" Foreground="#52606E" FontSize="12"/>
                 <TextBlock x:Name="Pin" FontFamily="Consolas" FontWeight="SemiBold" FontSize="29" IsTextSelectionEnabled="True"/>
                 <HyperlinkButton x:Name="Refresh" Content="刷新配对码" Padding="0,3"/>
               </StackPanel>

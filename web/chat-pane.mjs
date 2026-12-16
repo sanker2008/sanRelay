@@ -189,6 +189,52 @@ function folderName(path) {
   return path?.split(/[\\/]/).filter(Boolean).at(-1) ?? '本机';
 }
 
+function conversationMessages(turns, status) {
+  const messages = turns.flatMap((turn) => turn.messages);
+  if (!status) return messages;
+  const saved = turns.find((turn) => turn.id === status.turnId);
+  if (saved && saved.status !== 'inProgress' && !isRunning(status)) return messages;
+  if ((status.prompt || status.images?.length) && !saved?.messages.some((message) => message.role === 'user') &&
+      !status.messages.some((message) => message.role === 'user')) {
+    messages.push({ role: 'user', text: status.prompt, images: status.images, timestamp: status.promptTimestamp });
+  }
+  const indexes = new Map(messages.map((message, i) => [message.id, i]));
+  for (const message of status.messages) {
+    const index = indexes.get(message.id);
+    if (index === undefined) {
+      messages.push(message);
+      continue;
+    }
+    const savedMessage = messages[index];
+    messages[index] = (message.timestamp == null || message.approximateTime) &&
+      savedMessage.timestamp != null && !savedMessage.approximateTime
+      ? { ...message, timestamp: savedMessage.timestamp, approximateTime: false }
+      : message;
+  }
+  return messages;
+}
+
+// On plain HTTP LAN connections the Clipboard API may be absent. Keep the
+// selection inside the active modal, since other elements are inert.
+function copySelection(text, host) {
+  const previous = document.activeElement;
+  const input = element('textarea', 'copy-buffer');
+  input.readOnly = true;
+  input.value = text;
+  host.append(input);
+  try {
+    input.focus({ preventScroll: true });
+    input.select();
+    input.setSelectionRange(0, text.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    input.remove();
+    previous?.focus({ preventScroll: true });
+  }
+}
+
 function rowDate(timestamp) {
   const date = new Date(timestamp * 1000);
   if (Number.isNaN(date.getTime())) return '';
@@ -268,15 +314,17 @@ export function mountChatPane(root, provider, api, navigate) {
   root.setAttribute('aria-labelledby', $('agent-name').id);
   $('agent-name').textContent = agent;
   $('new-dialog').querySelector('h2').textContent = '新建 ' + agent + ' 会话';
-  $('archived').hidden = isAgy;
-  $('recent').hidden = isAgy;
+  $('list-sources').hidden = !isAgy;
+  if (isAgy) $('archived').remove();
+  $('manage-fields').hidden = $('manage-save').hidden = $('archive-action').hidden = isAgy;
+  $('name').disabled = $('file-access').disabled = isAgy;
+  if (isAgy) $('manage-close').textContent = '关闭';
   let listSource = 'desktop';
   const sourcePreference = 'codex-link.agy-list-source';
   if (isAgy) {
     try { if (localStorage.getItem(sourcePreference) === 'cli') listSource = 'cli'; } catch {}
     for (const source of ['desktop', 'cli']) {
       const button = $(source + '-source');
-      button.hidden = false;
       button.setAttribute('aria-pressed', String(source === listSource));
       button.addEventListener('click', () => {
         if (source === listSource) return;
@@ -292,8 +340,7 @@ export function mountChatPane(root, provider, api, navigate) {
     for (const kind of ['desktop', 'cli']) {
       $(kind + '-source').setAttribute('aria-pressed', String(source === kind));
     }
-    state.threads = [];
-    $('list-error').textContent = '';
+    resetList();
   }
   let connected = false;
   let paused = false;
@@ -383,67 +430,260 @@ export function mountChatPane(root, provider, api, navigate) {
     return { kind, label: labels[kind] };
   }
 
-  function renderList() {
-    const focusedId = document.activeElement?.dataset.threadId;
-    const ordered = state.archived ? state.threads : [...state.threads].sort((left, right) =>
-      Number(right.status === 'active') - Number(left.status === 'active') || right.updatedAt - left.updatedAt);
-    const rows = ordered.map((thread) => {
-      const button = element('button', 'thread');
-      button.type = 'button';
-      button.dataset.threadId = thread.id;
-      button.setAttribute('aria-current', String(state.selected?.id === thread.id));
-      const title = element('span', 'thread-title', thread.title);
-      if (readDraft(thread.id).trim() || imageDrafts.has(thread.id)) title.prepend(element('span', 'thread-draft', '草稿'));
-      const sub = element('span', 'thread-sub');
-      const source = sourceBadge(thread);
-      if (source) {
-        const tag = element('span', 'thread-source', source.label);
-        tag.dataset.source = source.kind;
-        sub.append(tag);
+  const viewKey = 'codex-link.list-view:' + location.pathname + ':' + provider;
+  const viewOptions = [...$('view-dialog').querySelectorAll('[data-mode]')];
+  let listMode = 'project';
+  let listPages = [];
+  let listProjects;
+  let catalogRequest;
+  try {
+    const saved = localStorage.getItem(viewKey);
+    if (saved !== 'archived' && viewOptions.some(button => button.dataset.mode === saved)) listMode = saved;
+  } catch {}
+
+  function syncListView() {
+    recentLimit.hidden = state.archived;
+    const mode = state.archived ? 'archived' : listMode;
+    for (const button of viewOptions) {
+      const selected = button.dataset.mode === mode;
+      button.setAttribute('aria-pressed', String(selected));
+      if (!selected) continue;
+      $('list-view').title = '切换列表视图：' + button.textContent;
+      $('list-view').setAttribute('aria-label', $('list-view').title);
+      $('list-view').replaceChildren(button.querySelector('svg').cloneNode(true), element('span', '', button.textContent));
+      if (!isAgy) $('list-view').append(icon('chevron-right'));
+    }
+  }
+  $('list-view').addEventListener('click', () => {
+    $('view-dialog').showModal();
+    $('view-dialog').querySelector('[aria-pressed="true"]').focus();
+  });
+  for (const button of viewOptions) {
+    button.append(icon('check'));
+    button.addEventListener('click', () => {
+      $('view-dialog').close();
+      if (button.getAttribute('aria-pressed') === 'true') return;
+      const archived = button.dataset.mode === 'archived';
+      if (!archived) {
+        listMode = button.dataset.mode;
+        try { localStorage.setItem(viewKey, listMode); } catch {}
       }
-      const project = element('span', 'thread-project', folderName(thread.cwd));
-      sub.append(project, element('time', '', rowDate(thread.updatedAt)));
-      if (thread.status === 'active') {
-        sub.append(element('span', 'thread-running', '执行中'));
+      if (archived !== state.archived) {
+        navigate(provider, { archived }, false);
+        void switchList(archived).catch(() => {});
+        return;
       }
-      const arrow = icon('chevron-right');
-      arrow.classList.add('thread-chevron');
-      button.append(title, sub, arrow);
-      return button;
+      syncListView();
+      $('threads').scrollTop = 0;
+      renderList();
+      loadListProjects();
     });
-    $('threads').replaceChildren(...(rows.length ? rows
-      : [element('p', 'empty', state.archived ? '暂无归档会话' : '暂无会话')]));
-    if (focusedId) rows.find((row) => row.dataset.threadId === focusedId)?.focus({ preventScroll: true });
+  }
+
+  // A missing project catalog must never block access to conversations.
+  function loadListProjects(force = false) {
+    if (state.archived || listMode !== 'project' || catalogRequest || (!force && listProjects)) return;
+    const request = api(isAgy ? '/api/projects/antigravity' : '/api/projects');
+    catalogRequest = request;
+    void request.then(({ projects }) => {
+      if (request !== catalogRequest) return;
+      listProjects = projects ?? [];
+      if (state.threads.length && listMode === 'project') renderList();
+    }).catch(() => {}).finally(() => {
+      if (request === catalogRequest) catalogRequest = null;
+    });
+  }
+
+  function projectGroups(rows) {
+    const ids = new Map();
+    const roots = new Map();
+    for (const project of listProjects ?? []) {
+      ids.set(project.id, project);
+      for (const path of project.roots ?? []) {
+        const key = normalizeDirKey(path);
+        // A shared directory is ambiguous without an explicit project ID.
+        roots.set(key, roots.has(key) && roots.get(key) !== project ? null : project);
+      }
+    }
+    const groups = new Map();
+    const names = new Map();
+    for (const row of rows) {
+      const { cwd, projectId } = row.thread;
+      const dir = cwd && normalizeDirKey(cwd);
+      const project = projectId ? ids.get(projectId) : roots.get(dir);
+      const id = projectId || project?.id;
+      const key = id ? 'project:' + id : dir ? 'dir:' + dir : 'other';
+      if (!groups.has(key)) {
+        const name = project?.name;
+        const label = name ? (projectPath(name) ? folderName(name) : name) : cwd ? folderName(cwd) : '其他会话';
+        const group = { key, label, detail: cwd || project?.roots?.[0] || id, rows: [] };
+        const previous = names.get(label);
+        if (previous) previous.ambiguous = group.ambiguous = true;
+        names.set(label, group);
+        groups.set(key, group);
+      }
+      groups.get(key).rows.push(row);
+    }
+    // Insertion order follows the first (active or most recent) conversation.
+    return [...groups.values()];
+  }
+
+  function threadRow({ thread, draft, active }, mode) {
+    const button = element('button', 'thread');
+    button.type = 'button';
+    button.dataset.threadId = thread.id;
+    button.setAttribute('aria-current', String(state.selected?.id === thread.id));
+    const title = element('span', 'thread-title', thread.title);
+    if (draft && (mode !== 'status' || active)) title.prepend(element('span', 'thread-draft', '草稿'));
+    const sub = element('span', 'thread-sub');
+    const source = sourceBadge(thread);
+    if (source && (mode !== 'project' || source.kind === 'ide')) {
+      const tag = element('span', 'thread-source', source.label);
+      tag.dataset.source = source.kind;
+      sub.append(tag);
+    }
+    if (mode !== 'project') sub.append(element('span', 'thread-project', folderName(thread.cwd)));
+    if (mode !== 'project' || !active) sub.append(element('time', '', rowDate(thread.updatedAt)));
+    if (active && mode !== 'status') sub.append(element('span', 'thread-running', '执行中'));
+    const arrow = icon('chevron-right');
+    arrow.classList.add('thread-chevron');
+    button.append(title, sub, arrow);
+    return button;
+  }
+
+  const collapsed = new Set();
+  try {
+    const saved = JSON.parse(localStorage.getItem(viewKey + ':collapsed'));
+    if (Array.isArray(saved)) for (const key of saved) collapsed.add(key);
+  } catch {}
+
+  function groupSection(group, mode) {
+    const key = listSource + ':' + group.key;
+    const block = element('section', 'thread-group');
+    const heading = element('button', 'group-heading');
+    heading.type = 'button';
+    heading.dataset.group = key;
+    const name = element('span', 'group-name', group.label);
+    if (group.ambiguous && group.detail) name.append(element('small', '', group.detail));
+    heading.append(icon('chevron-right'), name);
+    if (mode === 'project' && group.rows[0].active) {
+      const running = group.rows.filter(row => row.active).length;
+      heading.append(element('span', 'thread-running', running + ' 条执行中'));
+    }
+    const count = element('span', 'group-count', String(group.rows.length));
+    count.title = '已加载 ' + group.rows.length + ' 条会话';
+    heading.append(count);
+    const body = element('div', 'group-threads');
+    function expand(open) {
+      heading.setAttribute('aria-expanded', String(open));
+      body.hidden = !open;
+      if (open && !body.childElementCount) body.append(...group.rows.map(row => threadRow(row, mode)));
+    }
+    expand(!collapsed.has(key));
+    heading.addEventListener('click', () => {
+      if (body.hidden) collapsed.delete(key);
+      else collapsed.add(key);
+      expand(body.hidden);
+      try { localStorage.setItem(viewKey + ':collapsed', JSON.stringify([...collapsed])); } catch {}
+    });
+    block.append(heading, body);
+    return block;
+  }
+
+  function renderList() {
+    const focused = document.activeElement?.dataset;
+    const mode = state.archived ? 'recent' : listMode;
+    const visible = !state.archived && mode === 'recent' ? state.threads.slice(0, Number(recentLimit.value)) : state.threads;
+    const rows = visible.map(thread => ({ thread, active: thread.status === 'active',
+      draft: Boolean(readDraft(thread.id).trim() || imageDrafts.has(thread.id)) }));
+    if (!state.archived) rows.sort((a, b) => Number(b.active) - Number(a.active) || b.thread.updatedAt - a.thread.updatedAt);
+    const container = $('thread-rows');
+    container.dataset.mode = mode;
+    $('more-threads').hidden = mode === 'recent' || !listPages.at(-1)?.nextCursor;
+    if (!rows.length) {
+      container.replaceChildren(element('p', 'empty', listPending ? '正在读取会话…' : state.archived ? '暂无归档会话' : '暂无会话'));
+    } else if (mode === 'recent') {
+      container.replaceChildren(...rows.map(row => threadRow(row, mode)));
+    } else {
+      const groups = mode === 'project' ? projectGroups(rows) : [
+        { key: 'active', label: '执行中', rows: rows.filter(row => row.active) },
+        { key: 'draft', label: '有草稿', rows: rows.filter(row => !row.active && row.draft) },
+        { key: 'idle', label: '空闲', rows: rows.filter(row => !row.active && !row.draft) },
+      ];
+      container.replaceChildren(...groups.filter(group => group.rows.length).map(group => groupSection(group, mode)));
+    }
+    if (focused?.threadId || focused?.group) {
+      const field = focused.threadId ? 'threadId' : 'group';
+      [...container.querySelectorAll('button')].find(row => row.dataset[field] === focused[field])?.focus({ preventScroll: true });
+    }
+  }
+
+  function resetList() {
+    listPages = [];
+    state.threads = [];
+    $('list-error').textContent = '';
+    $('more-threads').hidden = true;
+    $('threads').scrollTop = 0;
   }
 
   let listPending = false;
-  async function refreshList(background = false) {
+  async function refreshList(background = false, more = false) {
     if (background && listPending) return;
+    if (more && !listPages.at(-1)?.nextCursor) return;
     listPending = true;
     const seq = ++state.refreshing;
     const path = listPath + '?' + (state.archived ? 'archived=1' : 'limit=' + recentLimit.value) +
       (isAgy ? '&source=' + listSource : '');
-    if (!background && !state.threads.length) {
-      $('threads').replaceChildren(element('p', 'empty', '正在读取会话…'));
-    }
+    if (!background && !more) loadListProjects();
+    const next = $('more-threads');
+    next.disabled = more;
+    next.textContent = more ? '正在加载…' : '加载更多会话';
+    if (!state.threads.length) renderList();
+    let changed = false;
     try {
-      const result = await api(path);
-      if (seq !== state.refreshing) return;
-      state.workspace = result.workspace;
+      // Poll just the first page unless it changes. Foreground refreshes
+      // revalidate the whole loaded window using fresh continuation cursors.
+      const pages = more ? [...listPages] : [];
+      const depth = more ? pages.length + 1 : Math.max(1, listPages.length);
+      do {
+        const cursor = pages.at(-1)?.nextCursor ?? '';
+        const result = await api(state.archived ? path : path + '&cursor=' + encodeURIComponent(cursor));
+        if (seq !== state.refreshing) return;
+        if (background && JSON.stringify(listPages[0]) === JSON.stringify(result)) {
+          $('list-error').textContent = '';
+          return;
+        }
+        if (result.nextCursor && pages.some(page => page.nextCursor === result.nextCursor)) {
+          throw new Error('会话列表分页异常，请刷新后重试。');
+        }
+        pages.push(result);
+      } while (pages.length < depth && pages.at(-1).nextCursor);
+      const threads = new Map();
+      for (const page of pages) {
+        for (const thread of page.threads) {
+          if (!threads.has(thread.id)) threads.set(thread.id, thread);
+        }
+      }
+      state.workspace = pages[0].workspace;
+      state.threads = [...threads.values()];
+      listPages = pages;
+      changed = true;
       $('list-error').textContent = '';
-      if (background && JSON.stringify(state.threads) === JSON.stringify(result.threads)) return;
-      state.threads = result.threads;
-      renderList();
     } catch (error) {
       if (seq !== state.refreshing) return;
       $('list-error').textContent = error.status === 404 && isAgy
         ? '请在电脑上更新 sanRelay 并重启服务，再连接 Antigravity。' : error.message;
-      if (!state.threads.length) renderList();
       throw error;
     } finally {
-      if (seq === state.refreshing) listPending = false;
+      if (seq === state.refreshing) {
+        listPending = false;
+        next.disabled = false;
+        next.textContent = '加载更多会话';
+        if (changed || !state.threads.length) renderList();
+      }
     }
   }
+  $('more-threads').addEventListener('click', () => { void refreshList(false, true).catch(() => {}); });
 
   function savedAccess(id) {
     try { return localStorage.getItem(draftPrefix + 'access:' + id) || ''; } catch { return ''; }
@@ -458,25 +698,39 @@ export function mountChatPane(root, provider, api, navigate) {
     return state.run;
   }
 
+  // Keep the last reply visible when the keyboard, composer or Markdown
+  // changes height, without pulling readers away from earlier messages.
+  const transcript = $('transcript');
+  let followEnd = true;
+  transcript.addEventListener('scroll', () => {
+    followEnd = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 24;
+  }, { passive: true });
+  const resize = new ResizeObserver(() => {
+    if (followEnd && state.selected) transcript.scrollTop = transcript.scrollHeight;
+  });
+  resize.observe(transcript);
+  resize.observe($('messages'));
+
   function renderChat(scrollDown = false) {
     if (!state.selected) return;
     const historyUnavailable = state.chatLoading || !$('retry-history').hidden;
     $('title').textContent = state.selected.title;
     const source = sourceBadge(state.selected);
     const cwdText = state.selected.cwd ?? '';
-    $('cwd').textContent = source ? (cwdText ? source.label + ' · ' + cwdText : source.label) : cwdText;
+    $('cwd').textContent = [source?.label, cwdText].filter(Boolean).join(' · ');
+    $('cwd-short').textContent = [source?.label, cwdText && folderName(cwdText)].filter(Boolean).join(' · ');
     const choice = modelChoices.get(state.selected.id);
     const model = choice?.name ?? state.selected.model;
     const effort = choice?.reasoningEffort ?? (choice?.id && choice.id !== state.selected.model ? null : state.selected.reasoningEffort);
     const modelButton = $('choose-model');
     $('model-name').textContent = model || '模型';
-    $('model-effort').textContent = effort ? (choice?.reasoningEffort ? '下轮 · ' : '推理 · ') + effortLabel(effort) : '';
+    $('model-effort').textContent = effort ? (choice?.reasoningEffort ? '下轮 · ' : '') + effortLabel(effort) : '';
+    $('model-effort').classList.toggle('inherited', !choice?.reasoningEffort);
     $('model-effort').hidden = !effort;
     const settings = [model, effort && '推理等级 ' + effortLabel(effort)].filter(Boolean).join('，');
     modelButton.title = settings ? (choice ? '下一轮使用 ' : '当前使用 ') + settings : '模型设置';
     modelButton.setAttribute('aria-label', settings ? '模型设置，' + modelButton.title : '模型设置');
     modelButton.hidden = state.archived || (isAgy && Boolean(state.selected.desktop));
-    $('actions').hidden = isAgy;
     modelButton.disabled = historyUnavailable || state.sending;
     $('older').hidden = !state.cursor || state.chatLoading;
     const target = composerRun();
@@ -485,10 +739,10 @@ export function mountChatPane(root, provider, api, navigate) {
     const canSteer = target?.status === 'inProgress' && Boolean(target.turnId) &&
       (!isAgy || (state.selected.desktop && target.turnId.startsWith('step-')));
     $('run-status').textContent = target?.error || target?.notice ||
-      (busy ? (target?.status === 'starting' ? '正在连接 ' + agent + '…' :
-        state.steered ? '已提交补充指令，Codex 正在处理…' : agent + ' 正在处理…') :
-        target?.status === 'interrupted' ? '本轮已停止，可在这条会话继续发送。' : '');
-    if (target?.fileAccess && busy) $('run-status').textContent += target.fileAccess === 'readOnly' ? ' · 只读' : ' · 可写当前工作区';
+      (busy ? (target?.status === 'starting' ? '正在连接…' :
+        state.steered ? '已补充，处理中…' : '正在处理…') :
+        target?.status === 'interrupted' ? '本轮已停止' : '');
+    if (target?.fileAccess && busy) $('run-status').textContent += target.fileAccess === 'readOnly' ? ' · 只读' : ' · 工作区可写';
     $('run-status').hidden = !$('run-status').textContent;
     $('run-status').classList.toggle('working', busy);
     $('composer').hidden = state.archived;
@@ -509,33 +763,15 @@ export function mountChatPane(root, provider, api, navigate) {
     $('run-row').hidden = $('run-status').hidden && $('stop').hidden;
     renderPermission(status?.permission);
 
-    const scroller = $('transcript');
-    const nearEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90;
-    const messages = state.turns.flatMap((turn) => turn.messages);
-    const saved = state.turns.find((turn) => turn.id === status?.turnId);
-    if (status && (!saved || saved.status === 'inProgress' || isRunning(status))) {
-      const ids = new Set(messages.map((message) => message.id));
-      if ((status.prompt || status.images?.length) && !saved?.messages.some((message) => message.role === 'user') &&
-          !status.messages.some((message) => message.role === 'user')) {
-        messages.push({ role: 'user', text: status.prompt, images: status.images, timestamp: status.promptTimestamp });
-      }
-      for (const message of status.messages) {
-        if (ids.has(message.id)) {
-          const existing = messages.findIndex((entry) => entry.id === message.id);
-          const savedMessage = messages[existing];
-          messages[existing] = (message.timestamp == null || message.approximateTime) &&
-            savedMessage.timestamp != null && !savedMessage.approximateTime
-            ? { ...message, timestamp: savedMessage.timestamp, approximateTime: false }
-            : message;
-        } else {
-          messages.push(message);
-        }
-      }
+    const messages = conversationMessages(state.turns, status);
+    if (!copyRequest && !$('manage-save').disabled) {
+      $('copy-thread').disabled = historyUnavailable || (!state.cursor && !messages.length);
     }
     const nodes = messages.map(renderMessage);
     $('messages').replaceChildren(...(nodes.length ? nodes
       : [element('p', 'empty', state.chatLoading ? '正在读取会话…' : historyUnavailable ? '未能读取会话' : '还没有消息')]));
-    if (scrollDown || nearEnd) scroller.scrollTop = scroller.scrollHeight;
+    if (scrollDown) followEnd = true;
+    if (followEnd) transcript.scrollTop = transcript.scrollHeight;
     watchThumbnails();
   }
 
@@ -709,10 +945,125 @@ export function mountChatPane(root, provider, api, navigate) {
       stamp = element('time', 'message-time', (message.approximateTime ? '约 ' : '') + format.format(date));
       stamp.dateTime = date.toISOString();
     }
-    row.append(bubble, stamp);
+    const tools = element('div', 'message-tools');
+    tools.append(stamp);
+    if (message.text?.trim()) {
+      const copy = element('button', 'quiet icon-button copy-message');
+      copy.type = 'button';
+      copy.title = '复制消息';
+      copy.setAttribute('aria-label', copy.title);
+      copy.append(icon('copy'));
+      copy.addEventListener('click', () => void copyMessage(message.text, copy));
+      tools.append(copy);
+    }
+    row.append(bubble, tools);
     renderedMessages.set(message, row);
     return row;
   }
+
+  let copyRequest;
+  let copyTimer;
+  let messageTimer;
+  function selectCopyContent() {
+    const text = $('copy-content');
+    text.focus();
+    text.select();
+    text.setSelectionRange(0, text.value.length);
+  }
+  $('copy-select').addEventListener('click', selectCopyContent);
+  $('copy-dialog').addEventListener('close', () => { $('copy-content').value = ''; });
+
+  async function writeCopy(text, host, current) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return current();
+      }
+    } catch { /* Permission denied or the user gesture expired while loading history. */ }
+    if (!current()) return false;
+    if (copySelection(text, host)) return true;
+    $('copy-content').value = text;
+    $('copy-dialog').showModal();
+    selectCopyContent();
+    return false;
+  }
+
+  async function copyMessage(text, button) {
+    const selection = state.selection;
+    const current = () => selection === state.selection && !document.hidden &&
+      getComputedStyle(root).visibility === 'visible' && !document.querySelector('dialog[open]');
+    if (!await writeCopy(text, document.body, current)) return;
+    clearTimeout(messageTimer);
+    $('copy-status').textContent = '已复制';
+    button.replaceChildren(icon('check'));
+    messageTimer = setTimeout(() => { $('copy-status').textContent = ''; }, 1600);
+    setTimeout(() => button.replaceChildren(icon('copy')), 1600);
+  }
+
+  function resetCopyButton() {
+    clearTimeout(copyTimer);
+    copyTimer = undefined;
+    $('copy-label').textContent = '复制整段对话';
+    $('copy-thread').querySelector('use').setAttribute('href', './icons.svg#copy');
+    $('copy-error').textContent = '';
+  }
+  $('manage-dialog').addEventListener('close', () => {
+    copyRequest?.abort();
+    copyRequest = null;
+    resetCopyButton();
+  });
+
+  $('copy-thread').addEventListener('click', async () => {
+    if (copyRequest || !state.selected || state.chatLoading || !$('retry-history').hidden) return;
+    const request = copyRequest = new AbortController();
+    const dialog = $('manage-dialog');
+    const selection = state.selection;
+    const current = () => selection === state.selection && dialog.open && !document.hidden &&
+      !request.signal.aborted && !document.querySelector('#desktop-dialog[open]');
+    resetCopyButton();
+    $('copy-thread').disabled = true;
+    $('copy-label').textContent = state.cursor ? '正在读取完整对话…' : '正在复制…';
+    try {
+      // Snapshot the visible stream at the tap. Fetch older pages without
+      // expanding the transcript, disturbing scroll position or loading images.
+      const { turns, run, selected } = state;
+      const pages = [conversationMessages(turns, run)];
+      const seen = new Set(turns.map(turn => turn.id));
+      const cursors = new Set();
+      let cursor = state.cursor;
+      while (cursor) {
+        if (cursors.has(cursor)) throw new Error('历史记录分页异常，请重试。');
+        cursors.add(cursor);
+        const page = await api(threadPath(selected.id) + '?cursor=' + encodeURIComponent(cursor), undefined, request.signal);
+        if (!current()) return;
+        const older = [];
+        for (const turn of page.turns) {
+          if (seen.has(turn.id)) continue;
+          seen.add(turn.id);
+          older.push(...turn.messages);
+        }
+        pages.push(older);
+        cursor = page.cursor;
+      }
+      const text = pages.reverse().flat().map(message => {
+        const body = [message.images?.length && '[图片]', message.text].filter(Boolean).join('\n');
+        return body ? (message.role === 'user' ? '我' : agent) + '：\n' + body : '';
+      }).filter(Boolean).join('\n\n');
+      if (!text) throw new Error('暂无可复制的对话。');
+      if (!current() || !await writeCopy(text, dialog, current)) return;
+      $('copy-label').textContent = '已复制整段对话';
+      $('copy-thread').querySelector('use').setAttribute('href', './icons.svg#check');
+      copyTimer = setTimeout(resetCopyButton, 2200);
+    } catch (error) {
+      if (current()) $('copy-error').textContent = '未复制。' + historyError(error);
+    } finally {
+      if (copyRequest === request) {
+        copyRequest = null;
+        $('copy-thread').disabled = false;
+        if (!copyTimer) $('copy-label').textContent = '复制整段对话';
+      }
+    }
+  });
 
   function renderAttachments() {
     const preview = $('attachment-preview');
@@ -771,6 +1122,7 @@ export function mountChatPane(root, provider, api, navigate) {
   }
 
   function clearSelection() {
+    followEnd = true;
     if (state.selected && state.attachments.length) imageDrafts.set(state.selected.id, state.attachments);
     disconnectEvents();
     state.conversationRequest?.abort();
@@ -792,6 +1144,10 @@ export function mountChatPane(root, provider, api, navigate) {
     renderAttachments();
     $('message').value = '';
     $('messages').replaceChildren();
+    clearTimeout(messageTimer);
+    $('copy-status').textContent = '';
+    if ($('copy-dialog').open) $('copy-dialog').close();
+    if ($('manage-dialog').open) $('manage-dialog').close();
     if ($('image-dialog').open) $('image-dialog').close();
     if ($('model-dialog').open) $('model-dialog').close();
     $('older').disabled = false;
@@ -970,13 +1326,11 @@ export function mountChatPane(root, provider, api, navigate) {
   }
 
   async function switchList(archived) {
+    if (state.archived === archived) return;
     clearSelection();
     state.archived = archived;
-    state.threads = [];
-    $('recent').setAttribute('aria-pressed', String(!archived));
-    $('archived').setAttribute('aria-pressed', String(archived));
-    recentLimit.hidden = archived;
-    renderList();
+    resetList();
+    syncListView();
     await refreshList();
   }
 
@@ -1006,14 +1360,10 @@ export function mountChatPane(root, provider, api, navigate) {
     void refreshList().catch(() => {});
   }
   $('back').addEventListener('click', backToList);
-  for (const tab of ['recent', 'archived']) {
-    $(tab).addEventListener('click', () => {
-      navigate(provider, { archived: tab === 'archived' }, false);
-      void switchList(tab === 'archived').catch(() => {});
-    });
-  }
   recentLimit.addEventListener('change', () => {
     try { localStorage.setItem(recentLimitPreference + '.' + provider, recentLimit.value); } catch {}
+    if (state.archived) return;
+    resetList();
     void refreshList().catch(() => {});
   });
   let refreshFeedbackTimer;
@@ -1026,6 +1376,7 @@ export function mountChatPane(root, provider, api, navigate) {
     feedback.textContent = '正在刷新…';
 
     const selection = state.selection;
+    loadListProjects(true);
     const list = refreshList();
     const sequence = state.refreshing;
     let chat;
@@ -1087,6 +1438,9 @@ export function mountChatPane(root, provider, api, navigate) {
   function syncCustomWorkspace() {
     const input = $('workspace-custom');
     const custom = isAgy && $('workspace').value === customWorkspaceValue;
+    const path = $('workspace-path');
+    path.textContent = custom ? '' : $('workspace').value;
+    path.hidden = !path.textContent || $('workspace').hidden;
     input.hidden = input.labels[0].hidden = !custom;
     input.required = custom;
     input.disabled = !custom;
@@ -1094,6 +1448,21 @@ export function mountChatPane(root, provider, api, navigate) {
       try { input.value = localStorage.getItem(customWorkspaceKey) ?? ''; } catch {}
     }
     if (!custom) input.setCustomValidity('');
+  }
+
+  function setDirectories(options) {
+    // Disambiguate equal folder names in the native picker.
+    const labels = new Set();
+    const repeated = new Set();
+    for (const option of options) {
+      if (labels.has(option.text)) repeated.add(option.text);
+      labels.add(option.text);
+    }
+    for (const option of options) {
+      if (repeated.has(option.text) && option.value !== customWorkspaceValue) option.text = option.value;
+    }
+    $('workspace').replaceChildren(...options);
+    syncCustomWorkspace();
   }
 
   function updateWorkspaceOptions() {
@@ -1109,26 +1478,26 @@ export function mountChatPane(root, provider, api, navigate) {
     if (isAgy) {
       if (ungroupedDesktop) {
         if (state.desktop?.connected && state.desktop.multiProject) {
-          note.textContent = '将新建到电脑 Antigravity 桌面端（不归属项目）。';
+          note.textContent = '工作目录由桌面端决定。';
         } else if (state.desktop?.connected) {
-          note.textContent = '当前桌面组件需在 Automations 中重启一次以支持不选项目新建，或改选 CLI Project。';
+          note.textContent = '请在 Automations 重启桌面组件，或改选 CLI Project。';
         } else {
-          note.textContent = '电脑上的 Antigravity 尚未运行或桌面组件未连接，可点下方按钮远程启动；也可改选 CLI Project。';
+          note.textContent = '桌面端未连接，请先启动或改选 CLI Project。';
         }
       } else if (project) {
         if (state.desktop?.connected && (state.desktop.multiProject || project.bound)) {
-          note.textContent = '将新建到电脑桌面项目：' + project.name;
+          note.textContent = projectPath(project.name) ? project.name : '工作目录由桌面项目决定。';
         } else if (state.desktop?.connected && !project.bound) {
-          note.textContent = '当前桌面组件仅绑定了另一个项目；在 Antigravity 的 Automations 重启「sanRelay 桌面会话」后可支持全部桌面项目，或改选 CLI Project 按目录新建。';
+          note.textContent = '该项目未绑定，请在 Automations 重启「sanRelay 桌面会话」或改选 CLI Project。';
         } else {
           note.textContent = state.desktop?.boundProjectId
-            ? '电脑上的 Antigravity 尚未运行或桌面组件未连接，可点下方按钮远程启动；也可改选 CLI Project 按目录新建。'
-            : '已读取电脑桌面项目：' + project.name + '。可点下方按钮启动 Antigravity 并在 Automations 启用「sanRelay 桌面会话」；或改选 CLI Project 按目录新建。';
+            ? '桌面端未连接，请先启动或改选 CLI Project。'
+            : '请启动 Antigravity 并在 Automations 启用「sanRelay 桌面会话」，或改选 CLI Project。';
         }
       } else {
         note.textContent = state.projects.length
-          ? '会话将保存在 CLI，可直接选电脑项目目录或手动填写目录路径。'
-          : '选 CLI Project 可直接选目录或填写路径新建。要新建桌面会话，请先在电脑上启用并绑定「sanRelay 桌面会话」。';
+          ? '会话保存在 CLI。'
+          : '会话保存在 CLI。使用桌面项目需先启用并绑定「sanRelay 桌面会话」。';
       }
     }
     const workspaceSelect = $('workspace');
@@ -1137,13 +1506,12 @@ export function mountChatPane(root, provider, api, navigate) {
     if (native) {
       workspaceSelect.replaceChildren();
       syncCustomWorkspace();
-      note.textContent += ' 工作目录由桌面端决定；如需指定目录，请选择 CLI Project。';
       return;
     }
     if (isAgy) {
       const options = [];
       const seen = new Set();
-      const addDirectory = (path, label = path) => {
+      const addDirectory = (path, label = folderName(path)) => {
         if (!path) return;
         const key = normalizeDirKey(path);
         if (seen.has(key)) return;
@@ -1152,21 +1520,20 @@ export function mountChatPane(root, provider, api, navigate) {
       };
       for (const item of state.projects) {
         for (const rootPath of item.roots ?? []) {
-          addDirectory(rootPath, projectPath(item.name) ? rootPath : item.name + ' · ' + rootPath);
+          addDirectory(rootPath, projectPath(item.name) || item.name === folderName(rootPath)
+            ? folderName(rootPath) : item.name + ' · ' + folderName(rootPath));
         }
       }
       addDirectory(state.workspace);
       for (const { cwd } of state.threads) addDirectory(cwd);
       if (!options.length) options.push(new Option('服务工作目录', ''));
       options.push(new Option('手动输入其他目录…', customWorkspaceValue));
-      workspaceSelect.replaceChildren(...options);
-      syncCustomWorkspace();
+      setDirectories(options);
       return;
     }
-    const roots = project?.roots.length ? project.roots : [state.workspace, ...state.threads.map(({ cwd }) => cwd)];
+    const roots = project?.roots.length ? project.roots : [state.workspace, ...state.threads.slice(0, 100).map(({ cwd }) => cwd)];
     const known = new Set(roots);
-    workspaceSelect.replaceChildren(...[...known].filter(Boolean).map((path) => new Option(path, path)));
-    syncCustomWorkspace();
+    setDirectories([...known].filter(Boolean).map((path) => new Option(folderName(path), path)));
   }
 
   async function openNewDialog() {
@@ -1177,6 +1544,8 @@ export function mountChatPane(root, provider, api, navigate) {
     select.disabled = true;
     select.replaceChildren(new Option('正在读取项目…', ''));
     $('workspace').disabled = true;
+    $('workspace').replaceChildren();
+    $('workspace-path').hidden = true;
     $('workspace-custom').disabled = true;
     $('workspace-custom').hidden = $('workspace-custom').labels[0].hidden = true;
     $('workspace-custom').required = false;
@@ -1193,6 +1562,10 @@ export function mountChatPane(root, provider, api, navigate) {
     try {
       const result = await api(isAgy ? '/api/projects/antigravity' : '/api/projects');
       projects = result.projects ?? [];
+      if (active()) {
+        listProjects = projects;
+        if (listMode === 'project') renderList();
+      }
       desktop = result.desktop ?? null;
     } catch (error) {
       if (active()) $('new-error').textContent = isAgy && error.status === 404
@@ -1309,7 +1682,7 @@ export function mountChatPane(root, provider, api, navigate) {
     const levels = model?.supportedReasoningEfforts ?? [];
     const sameModel = modelId === modelCatalog?.current;
     const inherited = sameModel && modelCatalog?.currentReasoningEffort;
-    const automatic = inherited ? '沿用当前等级（' + effortLabel(inherited) + '）' : '跟随模型设置';
+    const automatic = inherited ? '沿用当前等级' : '跟随模型设置';
     effortOption.replaceChildren(new Option(automatic, ''), ...levels.map(level =>
       new Option(effortLabel(level) + (level === model.defaultReasoningEffort ? '（模型默认）' : ''), level)));
     effortOption.value = levels.includes(selectedEffort) ? selectedEffort : '';
@@ -1336,8 +1709,8 @@ export function mountChatPane(root, provider, api, navigate) {
       if (!current()) return;
       modelCatalog = result;
       const activeModel = result.models.find(({ id }) => id === result.current)?.name ?? result.current;
-      const currentLabel = activeModel ? '当前使用 ' + activeModel : '当前使用电脑的默认模型';
-      $('model-current').textContent = currentLabel + (result.currentReasoningEffort ? ' · 推理等级 ' + effortLabel(result.currentReasoningEffort) : '');
+      $('model-current').textContent = '当前：' + (activeModel || '电脑默认模型') +
+        (result.currentReasoningEffort ? ' · ' + effortLabel(result.currentReasoningEffort) : '');
       state.selected.model = result.current;
       state.selected.reasoningEffort = result.currentReasoningEffort;
       const choice = modelChoices.get(id);
@@ -1374,10 +1747,13 @@ export function mountChatPane(root, provider, api, navigate) {
     $('manage-project-path').textContent = state.selected.cwd || '未记录';
     $('archive-action').textContent = state.archived ? '恢复' : '归档';
     $('manage-error').textContent = '';
+    $('copy-thread').disabled = state.chatLoading || !$('retry-history').hidden ||
+      (!state.cursor && !conversationMessages(state.turns, state.run).length);
     $('manage-dialog').showModal();
   });
   $('manage-form').addEventListener('submit', (event) => {
     event.preventDefault();
+    if (isAgy) return;
     void during(event.currentTarget, async () => {
       const id = state.selected.id;
       const name = $('name').value.trim();
@@ -1393,6 +1769,7 @@ export function mountChatPane(root, provider, api, navigate) {
     }, 'manage-error');
   });
   $('archive-action').addEventListener('click', () => {
+    if (isAgy) return;
     void during($('manage-form'), async () => {
       await api(threadPath(state.selected.id, state.archived ? 'restore' : 'archive'), {});
       $('manage-dialog').close();
@@ -1579,11 +1956,9 @@ export function mountChatPane(root, provider, api, navigate) {
     const archived = !isAgy && Boolean(route?.archived);
     const id = typeof route?.id === 'string' && route.id.startsWith('agy-') === isAgy ? route.id : null;
     if (!initial && archived === state.archived && id === (state.selected?.id ?? null)) return false;
-    if (state.archived !== archived) state.threads = [];
+    if (state.archived !== archived) resetList();
     state.archived = archived;
-    $('recent').setAttribute('aria-pressed', String(!archived));
-    $('archived').setAttribute('aria-pressed', String(archived));
-    recentLimit.hidden = archived;
+    syncListView();
     if (id) void openThread(state.threads.find(thread => thread.id === id) ?? { id, title: '' }, false);
     else clearSelection();
     void refreshList().catch(() => {});
@@ -1606,7 +1981,9 @@ export function mountChatPane(root, provider, api, navigate) {
       connected = false;
       state.refreshing++;
       listPending = false;
-      state.threads = [];
+      resetList();
+      catalogRequest = null;
+      listProjects = undefined;
       state.projects = [];
       state.desktop = null;
       state.workspace = '';

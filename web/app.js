@@ -1,10 +1,6 @@
 import { clearImageCache, mountChatPane } from './chat-pane.mjs';
 
 const $ = (id) => document.getElementById(id);
-// WebKit exposes a separate pinch gesture on touch devices.
-for (const type of ['gesturestart', 'gesturechange']) {
-  document.addEventListener(type, event => event.preventDefault(), { passive: false });
-}
 const remotePage = location.pathname.startsWith('/link/');
 let connectionRetry;
 const viewId = [...crypto.getRandomValues(new Uint8Array(12))]
@@ -52,6 +48,7 @@ function addPane(provider) {
   const root = $('pane-template').content.firstElementChild.cloneNode(true);
   root.id = 'pane-' + provider;
   const pane = mountChatPane(root, provider, api, navigate);
+  root.querySelector('[data-ui="chat-settings"]').addEventListener('click', showSettings);
   $('panes').append(root);
   return pane;
 }
@@ -144,8 +141,7 @@ function setComputerName(name) {
   computerName = name;
   $('connected-computer').textContent = name || 'sanRelay';
   $('connected-computer').title = name;
-  $('desktop-computer-heading').textContent = name ? '电脑上的 Codex · ' + name : '电脑上的 Codex';
-  $('agy-desktop-heading').textContent = name ? '电脑上的 Antigravity · ' + name : '电脑上的 Antigravity';
+  $('settings-computer').textContent = name;
   document.title = name ? name + ' · sanRelay' : 'sanRelay';
 }
 
@@ -301,12 +297,26 @@ async function checkAgyDesktop(action, polling = false) {
   agyDesktopTimer = setTimeout(() => void checkAgyDesktop(undefined, true), 2500);
 }
 
-$('desktop-controls').addEventListener('click', () => {
+const settingsLimit = $('settings-limit');
+for (const option of $('codex-recent-limit').options) settingsLimit.add(option.cloneNode(true));
+function activeLimit() {
+  return $($('panes').dataset.active + '-recent-limit');
+}
+settingsLimit.addEventListener('change', () => {
+  const limit = activeLimit();
+  limit.value = settingsLimit.value;
+  limit.dispatchEvent(new Event('change'));
+});
+function showSettings() {
+  settingsLimit.value = activeLimit().value;
+  $('limit-setting').querySelector('label').textContent =
+    ($('panes').dataset.active === 'codex' ? 'Codex' : 'Antigravity') + ' 最近会话';
   desktopDialog.showModal();
   $('desktop-heading').focus({ preventScroll: true });
   void checkDesktop();
   void checkAgyDesktop();
-});
+}
+$('desktop-controls').addEventListener('click', showSettings);
 desktopDialog.addEventListener('close', () => {
   desktopDialog.returnValue = '';
   desktopWatch++;

@@ -9,12 +9,16 @@ using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.VisualBasic.ApplicationServices;
+
+[assembly: AssemblyTitle("sanRelay")]
+[assembly: AssemblyProduct("sanRelay")]
 
 internal static class Program
 {
@@ -134,13 +138,12 @@ internal sealed partial class ControlPanel : Form
         status = AddLabel(this, "正在检查", 22, 423, 132, 28);
         status.Font = new Font(Font.FontFamily, 9F);
 
-        var shell = new Panel { BackColor = Color.FromArgb(248, 250, 253) };
-        shell.SetBounds(202, 10, 518, 470);
-        Round(shell, 21);
+        var shell = new Panel { BackColor = Color.White };
+        shell.SetBounds(202, 0, 528, 490);
         Controls.Add(shell);
-        Label heading = AddLabel(shell, "局域网", 23, 13, 270, 42);
+        Label heading = AddLabel(shell, "局域网", 27, 22, 270, 42);
         heading.Font = new Font(Font.FontFamily, 20F, FontStyle.Bold);
-        computerName = AddLabel(shell, "", 304, 10, 190, 42, ContentAlignment.MiddleRight);
+        computerName = AddLabel(shell, "", 309, 22, 190, 42, ContentAlignment.MiddleRight);
         computerName.AccessibleName = "本机显示名称";
         computerName.UseMnemonic = false;
         computerName.AutoEllipsis = true;
@@ -149,17 +152,16 @@ internal sealed partial class ControlPanel : Form
         var lan = new Panel();
         var remote = new Panel();
         var settings = new Panel();
-        new RemotePages(remote, settings, runtime, name => computerName.Text = name);
         var tailPage = new Panel();
         Panel[] pages = { lan, remote, tailPage, settings };
         string[] names = { "局域网", "远程访问", "Tailscale", "连接设置" };
-        string[] icons = { "wifi", "world", "wifi", "settings" };
+        string[] icons = { "wifi", "world", "link", "settings" };
         navigation = new RadioButton[pages.Length];
         for (int i = 0; i < pages.Length; i++)
         {
             int index = i;
             Panel page = pages[i];
-            page.SetBounds(24, 61, 470, 402);
+            page.SetBounds(29, 71, 470, 402);
             page.Visible = false;
             shell.Controls.Add(page);
             var item = new RadioButton {
@@ -167,7 +169,7 @@ internal sealed partial class ControlPanel : Form
                 Text = names[i], AccessibleName = names[i], Appearance = Appearance.Button,
                 FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleLeft,
                 Padding = new Padding(43, 0, 0, 0), UseVisualStyleBackColor = false,
-                Font = new Font(Font.FontFamily, 10F), BackColor = Paper, ForeColor = Muted
+                Font = new Font(Font.FontFamily, 10F), BackColor = Color.Transparent, ForeColor = Muted
             };
             item.FlatAppearance.BorderSize = 0;
             item.FlatAppearance.CheckedBackColor = Color.White;
@@ -185,46 +187,38 @@ internal sealed partial class ControlPanel : Form
             Controls.Add(item);
             navigation[i] = item;
         }
+        new RemotePages(remote, settings, runtime, name => computerName.Text = name);
         navigation[0].Checked = true;
 
         var card = new Panel { BackColor = Color.White };
         card.Paint += PaintPairingSurface;
         card.SetBounds(0, 0, 470, 204);
-        Round(card, 18);
+        Round(card, 12);
         lan.Controls.Add(card);
-        qr = new PictureBox { SizeMode = PictureBoxSizeMode.CenterImage, BackColor = Color.White,
+        qr = new PairingQrBox { BackColor = Color.Transparent, Padding = new Padding(26, 24, 26, 24),
             AccessibleName = "手机访问二维码" };
-        qr.SetBounds(4, 6, 192, 192);
-        Round(qr, 16);
+        qr.SetBounds(0, 0, 208, 204);
         card.Controls.Add(qr);
-        placeholder = AddLabel(card, "启动后显示二维码", 17, 33, 164, 140, ContentAlignment.MiddleCenter);
-        placeholder.BackColor = Paper;
-        placeholder.ForeColor = Muted;
-        Round(placeholder, 14);
-        placeholder.BringToFront();
-        var scanTitle = AddLabel(card, "扫码连接", 208, 17, 238, 32);
+        placeholder = AddQrPlaceholder(card, "启动后显示二维码");
+        var scanTitle = AddLabel(card, "扫码连接", 208, 18, 238, 32);
         scanTitle.Font = new Font(Font.FontFamily, 14F, FontStyle.Bold);
-        AddLabel(card, "手机和电脑需连接同一局域网", 208, 52, 244, 21).ForeColor = Muted;
+        AddLabel(card, "手机和电脑需在同一局域网", 208, 52, 244, 24).ForeColor = Muted;
         AddLabel(card, "网页配对码", 208, 91, 235, 19).ForeColor = Muted;
         pin = AddLabel(card, "—", 205, 108, 253, 43);
         pin.Font = new Font("Consolas", 23F, FontStyle.Bold);
         pin.AccessibleName = "网页配对码";
-        refreshPin = AddButton(card, "刷新配对码", 206, 156, 104, 30, AccentSoft, Accent);
+        refreshPin = AddButton(card, "刷新配对码", 208, 150, 112, 34, AccentSoft, Accent);
         refreshPin.Click += (sender, args) => RefreshPairingCode();
 
         var network = new Panel { BackColor = Color.White };
-        network.SetBounds(0, 214, 470, 78);
-        Round(network, 15);
+        network.SetBounds(0, 214, 470, 86);
         lan.Controls.Add(network);
-        AddLabel(network, "局域网网卡", 15, 6, 84, 28).ForeColor = Muted;
-        adapters = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat,
-            AccessibleName = "局域网网卡", BackColor = Color.White };
-        adapters.SetBounds(107, 7, 225, 29);
-        network.Controls.Add(adapters);
-        activeAdapter = AddLabel(network, "", 107, 5, 226, 30);
+        AddLabel(network, "局域网网卡", 15, 7, 84, 33).ForeColor = Muted;
+        adapters = AddChoice(network, "局域网网卡", 102, 7, 234);
+        activeAdapter = AddLabel(network, "", 102, 7, 234, 33);
         activeAdapter.AutoEllipsis = true;
         activeAdapter.Visible = false;
-        toggle = AddButton(network, "启动服务", 347, 7, 108, 29, Accent, Color.White);
+        toggle = AddButton(network, "启动服务", 347, 7, 108, 34, Accent, Color.White);
         toggle.Click += (sender, args) => ToggleService();
 
         address = new LinkLabel {
@@ -232,20 +226,27 @@ internal sealed partial class ControlPanel : Form
             LinkBehavior = LinkBehavior.HoverUnderline, BackColor = Color.Transparent,
             TextAlign = ContentAlignment.MiddleLeft, AccessibleName = "打开聊天网页",
         };
-        AddLabel(network, "网页地址", 15, 42, 84, 28).ForeColor = Muted;
-        address.SetBounds(107, 42, 235, 28);
+        AddLabel(network, "网页地址", 15, 46, 84, 32).ForeColor = Muted;
+        address.SetBounds(102, 46, 240, 32);
+        var addressHint = AddLabel(network, "启动服务后显示", 102, 46, 235, 32);
+        addressHint.ForeColor = Muted;
+        address.TextChanged += (sender, args) => addressHint.Visible = String.IsNullOrEmpty(address.Text);
         address.LinkClicked += (sender, args) => OpenAddress();
         network.Controls.Add(address);
-        copy = AddButton(network, "复制地址", 347, 42, 108, 29, CopySoft, Muted);
+        copy = AddButton(network, "复制地址", 347, 46, 108, 32, CopySoft, Muted);
         copy.Click += (sender, args) => CopyAddress();
 
-        desktopStatus = AddLabel(lan, "共享 Codex 未连接", 3, 309, 168, 34);
-        restartCodex = AddButton(lan, "重启 Codex", 179, 310, 116, 34, CopySoft, Ink);
+        var desktopRow = new Panel { BackColor = Color.White };
+        desktopRow.SetBounds(0, 310, 470, 50);
+        AddDivider(lan, 304);
+        lan.Controls.Add(desktopRow);
+        desktopStatus = AddLabel(desktopRow, "共享 Codex 未连接", 15, 8, 173, 34);
+        restartCodex = AddButton(desktopRow, "重启 Codex", 190, 8, 108, 34, CopySoft, Ink);
         restartCodex.AccessibleDescription = "重启服务并重新打开共享 Codex。请等任务结束后使用。";
         restartCodex.Click += (sender, args) => OpenSharedDesktop(true);
-        launchDesktop = AddButton(lan, "打开共享 Codex", 304, 310, 166, 34, Accent, Color.White);
+        launchDesktop = AddButton(desktopRow, "打开共享 Codex", 307, 8, 148, 34, Accent, Color.White);
         launchDesktop.Click += (sender, args) => OpenSharedDesktop();
-        hint = AddLabel(lan, "", 3, 348, 464, 44);
+        hint = AddLabel(lan, "", 15, 362, 450, 40);
         hint.Font = new Font(Font.FontFamily, 9F);
         connection = AddLabel(this, "检测连接中", 22, 451, 163, 22);
         connection.Font = new Font(Font.FontFamily, 9F);
@@ -377,6 +378,13 @@ internal sealed partial class ControlPanel : Form
         Activate();
     }
 
+    private static void AddDivider(Control parent, int top)
+    {
+        var line = new Panel { BackColor = Line };
+        line.SetBounds(0, top, parent.ClientSize.Width, 1);
+        parent.Controls.Add(line);
+    }
+
     private static Label AddLabel(Control parent, string text, int x, int y, int width, int height,
         ContentAlignment align = ContentAlignment.MiddleLeft)
     {
@@ -401,6 +409,25 @@ internal sealed partial class ControlPanel : Form
         return button;
     }
 
+    private sealed class PairingQrBox : PictureBox
+    {
+        public const int CellSize = 5;
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Image == null) return;
+            // Draw the symbol into the padded area; its quiet zone is the surrounding card.
+            const int margin = 4 * CellSize;
+            var source = new Rectangle(margin, margin, Image.Width - 2 * margin, Image.Height - 2 * margin);
+            int size = Math.Min(ClientSize.Width - Padding.Horizontal, ClientSize.Height - Padding.Vertical);
+            if (size <= 0) return;
+            var target = new Rectangle((ClientSize.Width - size) / 2, (ClientSize.Height - size) / 2, size, size);
+            e.Graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+            e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
+            e.Graphics.DrawImage(Image, target, source, GraphicsUnit.Pixel);
+        }
+    }
+
     private sealed class PanelButton : Button
     {
         public override void NotifyDefault(bool value) { base.NotifyDefault(false); }
@@ -411,8 +438,8 @@ internal sealed partial class ControlPanel : Form
         {
             if (!Enabled)
             {
-                e.Graphics.Clear(CopySoft);
-                TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, Muted,
+                e.Graphics.Clear(Color.FromArgb(241, 243, 247));
+                TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, Color.FromArgb(132, 143, 160),
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 return;
             }
@@ -657,6 +684,7 @@ internal sealed partial class ControlPanel : Form
         pin.Text = running != null && !String.IsNullOrEmpty(lastPin) ? lastPin : "—";
         copy.Enabled = running != null;
         address.Enabled = running != null;
+        address.Visible = running != null;
         adapters.Visible = !serviceEnabled;
         adapters.Enabled = action == null;
         activeAdapter.Visible = serviceEnabled;
@@ -666,7 +694,8 @@ internal sealed partial class ControlPanel : Form
         status.Text = action == "restart" ? "正在重启" : action == "start" ? "正在启动" : action == "stop" ? "正在停止" :
             running != null ? "运行中" : serviceEnabled ? "正在恢复" : "服务已停止";
         status.Text = "●  " + status.Text;
-        status.ForeColor = running != null ? Online : Muted;
+        status.ForeColor = problem != null ? Error : action != null ? Amber :
+            running != null ? Online : serviceEnabled ? Amber : Muted;
         toggle.BackColor = serviceEnabled ? StopSoft : Accent;
         toggle.ForeColor = serviceEnabled ? Error : Color.White;
         RefreshConnectionStatus(running);
@@ -789,16 +818,14 @@ internal sealed partial class ControlPanel : Form
 
     private Image MakeQr(string url)
     {
-        ProcessStartInfo launch = Hidden("node.exe", Quote(Path.Combine(project, "lib", "qr.mjs")) + " " + Quote(url) + " 5");
+        ProcessStartInfo launch = Hidden("node.exe", Quote(Path.Combine(project, "lib", "qr.mjs")) + " " + Quote(url) + " " + PairingQrBox.CellSize);
         launch.RedirectStandardOutput = true;
         using (Process process = Process.Start(launch))
         {
             string encoded = process.StandardOutput.ReadToEnd();
             process.WaitForExit();
             if (process.ExitCode != 0) throw new InvalidOperationException();
-            using (MemoryStream bytes = new MemoryStream(Convert.FromBase64String(encoded)))
-            using (Image image = Image.FromStream(bytes))
-                return new Bitmap(image);
+            return DecodeQrBitmap(encoded);
         }
     }
 
@@ -827,29 +854,82 @@ internal sealed partial class ControlPanel : Form
             BackendRunning(web.pid) && BackendRunning(state.pid);
     }
 
+    private static ComboBox AddChoice(Control parent, string name, int x, int y, int width)
+    {
+        var choice = new ComboBox { AccessibleName = name, DropDownStyle = ComboBoxStyle.DropDownList,
+            FlatStyle = FlatStyle.Flat, BackColor = Paper, ForeColor = Ink,
+            DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 28 };
+        choice.SetBounds(x, y, width, 34);
+        parent.Controls.Add(choice);
+        Round(choice, 8);
+        choice.DrawItem += (sender, e) => {
+            if (e.Index < 0) return;
+            bool selected = (e.State & DrawItemState.Selected) != 0;
+            var bounds = e.Bounds;
+            using (var brush = new SolidBrush(selected ? AccentSoft : Paper))
+                e.Graphics.FillRectangle(brush, bounds);
+            if ((e.State & DrawItemState.Focus) != 0) ControlPaint.DrawFocusRectangle(e.Graphics, bounds);
+            bounds.Inflate(-6, 0);
+            TextRenderer.DrawText(e.Graphics, choice.GetItemText(choice.Items[e.Index]), e.Font, bounds, Ink,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        };
+        return choice;
+    }
+
+    private static Label AddQrPlaceholder(Panel card, string text)
+    {
+        var empty = AddLabel(card, text, 14, 14, 176, 176, ContentAlignment.MiddleCenter);
+        empty.BringToFront();
+        empty.ForeColor = Muted;
+        empty.BackColor = Color.FromArgb(153, Color.White);
+        Round(empty, 10);
+        empty.Paint += (sender, e) => {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var outline = new GraphicsPath())
+            using (var pen = new Pen(Color.FromArgb(92, Accent)) { DashPattern = new float[] { 5, 4 } })
+            {
+                int right = empty.ClientSize.Width - 20, bottom = empty.ClientSize.Height - 20;
+                outline.AddArc(1, 1, 18, 18, 180, 90);
+                outline.AddArc(right, 1, 18, 18, 270, 90);
+                outline.AddArc(right, bottom, 18, 18, 0, 90);
+                outline.AddArc(1, bottom, 18, 18, 90, 90);
+                outline.CloseFigure();
+                e.Graphics.DrawPath(pen, outline);
+            }
+        };
+        return empty;
+    }
+
     private void BuildTailPage(Panel page)
     {
         string file = Path.Combine(runtime, "tailscale-" + Port + ".json");
         var card = new Panel { BackColor = Color.White };
         card.SetBounds(0, 0, 470, 204);
         card.Paint += PaintPairingSurface;
+        Round(card, 12);
         page.Controls.Add(card);
         var image = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, AccessibleName = "Tailscale 配对二维码" };
         image.SetBounds(6, 6, 192, 192);
         card.Controls.Add(image);
-        var empty = AddLabel(card, "连接后显示二维码", 6, 6, 192, 192, ContentAlignment.MiddleCenter);
-        empty.ForeColor = Muted;
-        var status = AddLabel(card, "", 205, 14, 254, 42);
-        status.ForeColor = Accent;
-        AddLabel(card, "网页配对码", 205, 65, 245, 28).ForeColor = Muted;
-        var code = AddLabel(card, "—", 205, 93, 250, 48);
+        var empty = AddQrPlaceholder(card, "连接后显示二维码");
+        var title = AddLabel(card, "Tailscale 直连", 208, 18, 238, 32);
+        title.Font = new Font(Font.FontFamily, 14F, FontStyle.Bold);
+        var status = AddLabel(card, "", 208, 52, 244, 24);
+        AddLabel(card, "网页配对码", 208, 91, 235, 19).ForeColor = Muted;
+        var code = AddLabel(card, "—", 205, 108, 253, 43);
         code.Font = new Font("Consolas", 23F, FontStyle.Bold);
-        var change = AddButton(card, "开启 Tailscale", 205, 152, 174, 34, Accent, Color.White);
-        var link = AddLabel(page, "", 6, 217, 336, 34);
-        var copyLink = AddButton(page, "复制地址", 348, 217, 108, 34, CopySoft, Muted);
-        var info = AddLabel(page, "", 6, 263, 455, 54);
+        var change = AddButton(card, "开启 Tailscale", 208, 150, 156, 34, Accent, Color.White);
+        var details = new Panel { BackColor = Color.White };
+        details.SetBounds(0, 214, 470, 106);
+        AddDivider(page, 321);
+        page.Controls.Add(details);
+        AddLabel(details, "网页地址", 15, 10, 84, 34).ForeColor = Muted;
+        var link = AddLabel(details, "连接后显示", 102, 10, 237, 34);
+        link.AutoEllipsis = true;
+        var copyLink = AddButton(details, "复制地址", 347, 10, 108, 34, CopySoft, Muted);
+        var info = AddLabel(details, "", 15, 48, 440, 50);
         info.ForeColor = Muted;
-        AddLabel(page, "手机和电脑需安装 Tailscale 并加入同一网络。\r\n仅向可信设备开放，关闭此入口不影响局域网和公网中继。", 6, 324, 460, 70).ForeColor = Muted;
+        AddLabel(page, "手机和电脑需安装 Tailscale 并加入同一网络。\r\n仅向可信设备开放，关闭此入口不影响局域网和公网中继。", 15, 330, 440, 56).ForeColor = Muted;
         string shown = null;
         Action render = () => {
             if (!page.Visible) return;
@@ -862,15 +942,20 @@ internal sealed partial class ControlPanel : Form
             string url = ready && enabled ? state.url : null;
             bool online = !String.IsNullOrEmpty(url);
             change.Text = enabled ? "关闭 Tailscale" : "开启 Tailscale";
-            status.Text = pending ? (enabled ? "正在开启，等待确认" : "正在关闭，等待确认") : !enabled ? "未开启" : online ? "Tailscale 已连接" : "等待连接";
+            change.BackColor = enabled ? StopSoft : Accent;
+            change.ForeColor = enabled ? Error : Color.White;
+            status.Text = "●  " + (pending ? (enabled ? "正在开启，等待确认" : "正在关闭，等待确认") : !enabled ? "未开启" : online ? "已连接" : "等待连接");
+            status.ForeColor = online ? Online : pending || enabled ? Amber : Muted;
             info.Text = pending ? "等待网页服务确认，若长时间无响应请重启网页服务。" :
                 !enabled ? "无需自建服务器。开启后通过 Tailscale 地址访问。" :
                 !ready ? "请先在「局域网」启动网页服务。" : online ? "用手机扫码打开网页，输入上方 8 位配对码。" : state.message;
             code.Text = online ? pin.Text : "—";
             copyLink.Enabled = online;
+            link.ForeColor = online ? Ink : Muted;
             if (shown == url) return;
             shown = url;
-            link.Text = url ?? "";
+            link.Text = online ? url : "连接后显示";
+            empty.Text = "连接后显示二维码";
             if (image.Image != null) image.Image.Dispose();
             image.Image = null;
             if (online) {
@@ -902,6 +987,17 @@ internal sealed partial class ControlPanel : Form
         page.VisibleChanged += (sender, args) => render();
         timer.Tick += (sender, args) => render();
         page.Disposed += (sender, args) => { if (image.Image != null) image.Image.Dispose(); };
+    }
+
+    private static Bitmap DecodeQrBitmap(string base64)
+    {
+        using (var bytes = new MemoryStream(Convert.FromBase64String(base64)))
+        using (var image = Image.FromStream(bytes))
+        {
+            var bitmap = new Bitmap(image);
+            bitmap.MakeTransparent(Color.White);
+            return bitmap;
+        }
     }
 
     private ProcessStartInfo Hidden(string filename, string arguments)

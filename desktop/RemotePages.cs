@@ -57,7 +57,7 @@ internal sealed partial class ControlPanel
         private readonly System.Threading.SemaphoreSlim requests = new System.Threading.SemaphoreSlim(1, 1);
         private readonly Timer poll = new Timer { Interval = 1500 };
         private readonly Panel remote;
-        private readonly PictureBox qr = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, AccessibleName = "远程配对二维码" };
+        private readonly PictureBox qr = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Transparent, AccessibleName = "远程配对二维码" };
         private readonly Panel phones = new Panel { AutoScroll = true, BackColor = Color.White, AccessibleName = "已配对手机" };
         private const int PhoneRowHeight = 50;
         private readonly Dictionary<string, Label> lastSeenLabels = new Dictionary<string, Label>();
@@ -87,25 +87,28 @@ internal sealed partial class ControlPanel
         {
             this.runtime = runtime;
             this.remote = remote;
-            Panel connectionCard = AddRemoteCard(remote, 0, 60);
-            status = AddSectionTitle(connectionCard, "正在检查服务…", 14, 8, 258);
-            statusHint = AddLabel(connectionCard, "", 14, 31, 260, 22);
+            remote.AutoScroll = true;
+            status = AddSectionTitle(remote, "正在检查服务…", 0, 9, 300);
+            statusHint = AddLabel(remote, "", 0, 34, 300, 44);
             statusHint.ForeColor = Muted;
-            toggle = AddButton(connectionCard, "开启远程访问", 294, 13, 128, 34, Online, Color.White);
+            toggle = AddButton(remote, "开启中继", 342, 26, 128, 34, Accent, Color.White);
             toggle.Click += async (sender, args) => await Update(state != null && state.enabled ? "/disable" : "/enable");
 
-            pairing = AddRemoteCard(remote, 68, 76);
+            pairing = AddSection(remote, 96, 76);
+            AddDivider(pairing, 0);
+            pairing.Padding = new Padding(0, 1, 0, 0);
             pairIdle = new Panel { Dock = DockStyle.Fill };
             pairing.Controls.Add(pairIdle);
-            AddSectionTitle(pairIdle, "配对新手机", 14, 13, 260);
-            pairHint = AddLabel(pairIdle, "开启远程访问后可以配对手机。", 14, 37, 270, 26);
+            AddSectionTitle(pairIdle, "配对新手机", 0, 13, 260);
+            pairHint = AddLabel(pairIdle, "开启远程访问后可以配对手机。", 0, 37, 300, 26);
             pairHint.ForeColor = Muted;
-            invite = AddButton(pairIdle, "生成二维码", 294, 21, 128, 34, Accent, Color.White);
+            invite = AddButton(pairIdle, "生成二维码", 342, 21, 128, 34, Accent, Color.White);
             invite.Click += async (sender, args) => await Update("/invite");
 
-            pairScan = new Panel { Dock = DockStyle.Fill, Visible = false };
+            pairScan = new Panel { Dock = DockStyle.Fill, Visible = false, BackColor = Paper };
+            pairScan.Paint += PaintPairingSurface;
             pairing.Controls.Add(pairScan);
-            qr.SetBounds(12, 12, 160, 160);
+            qr.SetBounds(12, 7, 160, 160);
             pairScan.Controls.Add(qr);
             AddSectionTitle(pairScan, "用手机相机扫码", 188, 25, 226);
             AddLabel(pairScan, "二维码 3 分钟内有效。\n扫码后在这台电脑上确认。", 188, 53, 230, 49).ForeColor = Muted;
@@ -125,25 +128,29 @@ internal sealed partial class ControlPanel
 
             pairConfirm = new Panel { Dock = DockStyle.Fill, Visible = false };
             pairing.Controls.Add(pairConfirm);
-            AddSectionTitle(pairConfirm, "核对手机上的数字", 14, 12, 260);
-            code = AddLabel(pairConfirm, "", 14, 39, 208, 49);
+            AddSectionTitle(pairConfirm, "核对手机上的数字", 0, 12, 260);
+            code = AddLabel(pairConfirm, "", 0, 39, 208, 49);
             code.Font = new Font("Consolas", 29F, FontStyle.Bold);
             code.ForeColor = Accent;
-            AddLabel(pairConfirm, "数字一致时，允许这部手机。", 14, 90, 260, 25).ForeColor = Muted;
-            approve = AddButton(pairConfirm, "允许这部手机", 270, 63, 152, 35, Accent, Color.White);
+            AddLabel(pairConfirm, "数字一致时，允许这部手机。", 0, 90, 260, 25).ForeColor = Muted;
+            approve = AddButton(pairConfirm, "允许这部手机", 318, 47, 152, 34, Accent, Color.White);
             approve.Click += async (sender, args) => await Update("/approve/" + state.code);
 
-            deviceCard = AddRemoteCard(remote, 172, 104);
-            deviceTitle = AddSectionTitle(deviceCard, "已配对手机", 14, 9, 282);
-            noDevices = AddLabel(deviceCard, "暂无已配对的手机。", 14, 41, 282, 43);
+            deviceCard = AddSection(remote, 182, 104);
+            AddDivider(deviceCard, 0);
+            deviceTitle = AddSectionTitle(deviceCard, "已配对手机", 0, 9, 282);
+            noDevices = AddLabel(deviceCard, "暂无已配对的手机", 14, 37, 442, 48, ContentAlignment.MiddleCenter);
             noDevices.ForeColor = Muted;
-            phones.SetBounds(14, 36, 442, 60);
+            var phoneIcon = AddLabel(noDevices, "\U0001F4F1", 130, 0, 28, 48, ContentAlignment.MiddleCenter);
+            phoneIcon.Font = new Font("Segoe UI Symbol", 13F);
+            phoneIcon.ForeColor = Muted;
+            phones.SetBounds(0, 36, 470, 60);
             phones.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             deviceCard.Controls.Add(phones);
-            feedback = AddLabel(remote, "", 16, 392, 436, 24);
+            feedback = AddLabel(remote, "", 16, 374, 436, 24);
             feedback.AccessibleRole = AccessibleRole.StatusBar;
             RenderRemote();
-            status.Text = "正在检查服务…";
+            status.Text = "HTTPS 中继 · 正在检查…";
             statusHint.Text = "";
 
             BuildSettings(config, showComputerName);
@@ -165,13 +172,12 @@ internal sealed partial class ControlPanel
             };
         }
 
-        private static Panel AddRemoteCard(Control parent, int top, int height)
+        private static Panel AddSection(Control parent, int top, int height)
         {
-            var card = new Panel { BackColor = Color.White };
-            card.SetBounds(0, top, 470, height);
-            Round(card, 12);
-            parent.Controls.Add(card);
-            return card;
+            var section = new Panel();
+            section.SetBounds(0, top, 470, height);
+            parent.Controls.Add(section);
+            return section;
         }
 
         private static Label AddSectionTitle(Control parent, string text, int x, int y, int width)
@@ -252,13 +258,12 @@ internal sealed partial class ControlPanel
         {
             bool enabled = state != null && state.enabled;
             bool online = state != null && state.online;
-            status.Text = state == null ? "远程服务暂不可用" : !enabled ? "远程访问已关闭" :
-                online ? "中继已连接" : "正在连接中继…";
-            status.ForeColor = online ? Online : Muted;
-            statusHint.Text = state == null ? "请在「连接设置」填写中继地址并启动网页服务。" :
+            status.Text = "●  HTTPS 中继 · " + (state == null ? "服务暂不可用" : !enabled ? "已关闭" : online ? "已连接" : "连接中…");
+            status.ForeColor = online ? Online : enabled ? Amber : Ink;
+            statusHint.Text = state == null ? "在「连接设置」中填写中继地址，\r\n再到「局域网」启动服务。" :
                 online ? "已配对手机可从公网连接。" : !enabled ? "关闭期间保留已配对的手机。" : "连接成功后即可配对手机。";
-            toggle.Text = enabled ? "关闭远程访问" : "开启远程访问";
-            toggle.BackColor = enabled ? StopSoft : Online;
+            toggle.Text = enabled ? "关闭中继" : "开启中继";
+            toggle.BackColor = enabled ? StopSoft : Accent;
             toggle.ForeColor = enabled ? Error : Color.White;
             toggle.Enabled = state != null && !changingRemote;
 
@@ -277,15 +282,9 @@ internal sealed partial class ControlPanel
             pairConfirm.Visible = confirming;
             Panel current = confirming ? pairConfirm : scanning ? pairScan : pairIdle;
             if (pairing.Controls[0] != current) current.BringToFront();
-            int height = scanning ? 184 : confirming ? 128 : 76;
-            if (pairing.Height != height)
-            {
-                Region previous = pairing.Region;
-                pairing.Height = height;
-                Round(pairing, 12);
-                if (previous != null) previous.Dispose();
-            }
-            deviceCard.Top = pairing.Bottom + 12;
+            int height = scanning ? 174 : confirming ? 128 : 76;
+            pairing.Height = height;
+            deviceCard.Top = pairing.Bottom + 10;
             if (pairHadFocus && !pairing.ContainsFocus)
             {
                 Button next = confirming ? approve : scanning ? copy : invite;
@@ -307,14 +306,8 @@ internal sealed partial class ControlPanel
                     lastSeenLabels[phone.id].Text = phone.LastSeenText;
             }
             displayedPhones = paired;
-            int cardHeight = Math.Min(44 + Math.Max(1, paired.Length) * PhoneRowHeight, Math.Max(100, 374 - deviceCard.Top));
-            if (deviceCard.Height != cardHeight)
-            {
-                var previous = deviceCard.Region;
-                deviceCard.Height = cardHeight;
-                Round(deviceCard, 12);
-                if (previous != null) previous.Dispose();
-            }
+            int cardHeight = Math.Min(44 + Math.Max(1, paired.Length) * PhoneRowHeight, Math.Max(94, 374 - deviceCard.Top));
+            deviceCard.Height = cardHeight;
             feedback.Top = deviceCard.Bottom + 4;
             deviceTitle.Text = "已配对手机（" + paired.Length + "）";
             phones.Enabled = state != null && !changingRemote;
@@ -325,10 +318,7 @@ internal sealed partial class ControlPanel
         private void UpdateCodeImage(string source)
         {
             if (source == lastImage) return;
-            Image image = null;
-            if (source != null)
-                using (var bytes = new MemoryStream(Convert.FromBase64String(source.Split(',')[1])))
-                using (var decoded = Image.FromStream(bytes)) image = new Bitmap(decoded);
+            Image image = source == null ? null : DecodeQrBitmap(source.Split(',')[1]);
             Image previous = qr.Image;
             qr.Image = image;
             lastImage = source;
@@ -381,55 +371,53 @@ internal sealed partial class ControlPanel
             }
         }
 
-        private void BuildSettings(Panel config, Action<string> showComputerName)
+        private void BuildSettings(Panel surface, Action<string> showComputerName)
         {
-            const string instructions = "修改中继后需重启网页服务。修改 Codex 路径后需重启共享后端。";
+            const string instructions = "更改中继后请重启网页服务。\r\n更改 Codex 路径后请重启共享后端。";
             const string systemNetwork = "沿用电脑的网络配置，可直连或使用已配置的代理。";
             const string proxyNetwork = "当前无法核验代理出口。手机可浏览会话，发送和新建会被拦截。";
             string file = Path.Combine(runtime, "settings.json");
-            Panel surface = AddRemoteCard(config, 0, 397);
-            AddSectionTitle(surface, "服务配置", 16, 10, 402);
-            const string relayCaption = "中继地址（留空并保存可停用中继）";
-            Label relayLabel = AddLabel(surface, relayCaption, 16, 39, 435, 24);
+            AddLabel(surface, "中继地址", 0, 12, 110, 34);
+            const string relayCaption = "留空并保存可停用中继";
+            Label relayLabel = AddLabel(surface, relayCaption, 0, 46, 470, 26);
+            relayLabel.ForeColor = Muted;
             Color relayLabelColor = relayLabel.ForeColor;
-            var relay = AddPathField(surface, "中继地址", 16, 65, 318);
-            Button test = AddButton(surface, "测试连接", 346, 65, 105, 34, CopySoft, Muted);
+            var relay = AddPathField(surface, "中继地址", 121, 12, 242);
+            Button test = AddButton(surface, "测试连接", 371, 12, 99, 34, CopySoft, Ink);
 
-            AddLabel(surface, "Codex 程序（留空自动检测）", 16, 102, 400, 25);
-            var exe = AddPathField(surface, "Codex 程序路径", 16, 129, 338);
-            Button browse = AddButton(surface, "浏览…", 366, 129, 85, 34, CopySoft, Muted);
+            AddLabel(surface, "Codex 程序", 0, 78, 118, 34);
+            var exe = AddPathField(surface, "Codex 程序路径", 121, 78, 242);
+            Button browse = AddButton(surface, "浏览…", 371, 78, 99, 34, CopySoft, Ink);
+            AddLabel(surface, "留空自动检测 Codex 程序路径", 0, 112, 470, 26).ForeColor = Muted;
             browse.Click += (sender, args) =>
             {
                 using (var picker = new OpenFileDialog { Filter = "Codex 程序|codex.exe" })
-                    if (picker.ShowDialog(config.FindForm()) == DialogResult.OK) exe.Text = picker.FileName;
+                    if (picker.ShowDialog(surface.FindForm()) == DialogResult.OK) exe.Text = picker.FileName;
             };
-            AddLabel(surface, "本机显示名称", 16, 171, 108, 32);
-            var computer = AddPathField(surface, "本机显示名称", 132, 170, 319);
+            AddLabel(surface, "本机显示名称", 0, 144, 118, 34);
+            var computer = AddPathField(surface, "本机显示名称", 121, 144, 349);
             computer.MaxLength = 64;
             computer.Text = Environment.MachineName;
 
-            AddLabel(surface, "Antigravity 网络", 16, 212, 128, 30);
-            var agyMode = new ComboBox { AccessibleName = "Antigravity 网络", DropDownStyle = ComboBoxStyle.DropDownList,
-                FlatStyle = FlatStyle.Flat, BackColor = Paper, ForeColor = Ink };
+            AddLabel(surface, "Antigravity 网络", 0, 186, 120, 34);
+            var agyMode = AddChoice(surface, "Antigravity 网络", 121, 186, 349);
             agyMode.Items.AddRange(new[] { "跟随系统", "仅走代理（当前仅浏览）" });
             agyMode.SelectedIndex = 0;
-            agyMode.SetBounds(151, 213, 300, 30);
-            surface.Controls.Add(agyMode);
-            Label networkNote = AddLabel(surface, systemNetwork, 16, 246, 435, 32);
+            Label networkNote = AddLabel(surface, systemNetwork, 0, 221, 470, 36);
             networkNote.ForeColor = Muted;
             agyMode.SelectedIndexChanged += (sender, args) =>
                 networkNote.Text = agyMode.SelectedIndex == 1 ? proxyNetwork : systemNetwork;
 
-            Button save = AddButton(surface, "保存设置", 331, 351, 120, 36, Accent, Color.White);
-            Label note = AddLabel(surface, instructions, 16, 306, 435, 42);
+            Label note = AddLabel(surface, instructions, 0, 289, 350, 50);
             note.ForeColor = Muted;
             var startup = new CheckBox {
                 Cursor = Cursors.Hand,
                 Text = "登录 Windows 后自动启动 sanRelay（托盘）", AutoCheck = false,
                 ForeColor = Ink, BackColor = Color.Transparent
             };
-            startup.SetBounds(16, 276, 435, 30);
+            startup.SetBounds(0, 257, 470, 30);
             surface.Controls.Add(startup);
+            Button save = AddButton(surface, "保存设置", 362, 295, 108, 36, Accent, Color.White);
             const string runPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
             const string approvalPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
             const string entry = "sanRelay";
@@ -443,8 +431,8 @@ internal sealed partial class ControlPanel
                         StringComparison.OrdinalIgnoreCase) && (flag == null || flag.Length == 0 || (flag[0] & 1) == 0);
                 }
             };
-            config.VisibleChanged += (sender, args) => {
-                if (!config.Visible) return;
+            surface.VisibleChanged += (sender, args) => {
+                if (!surface.Visible) return;
                 try { readStartup(); startup.Enabled = true; }
                 catch (Exception err) { startup.Enabled = false; note.ForeColor = Error; note.Text = err.Message; }
             };
@@ -467,10 +455,14 @@ internal sealed partial class ControlPanel
                 }
                 catch (Exception err) { note.ForeColor = Error; note.Text = err.Message; }
             };
+            var about = AddSection(surface, 356, 46);
+            AddDivider(about, 0);
+            AddSectionTitle(about, "关于", 0, 10, 70);
             var install = new LinkLabel { Text = "获取 Codex 桌面应用", LinkColor = Accent,
+                LinkBehavior = LinkBehavior.HoverUnderline,
                 TextAlign = ContentAlignment.MiddleLeft };
-            install.SetBounds(16, 351, 162, 36);
-            surface.Controls.Add(install);
+            install.SetBounds(121, 5, 162, 36);
+            about.Controls.Add(install);
             install.LinkClicked += (sender, args) =>
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://openai.com/codex/") { UseShellExecute = true });
 
@@ -493,7 +485,7 @@ internal sealed partial class ControlPanel
                         0, 0, mark.Width, mark.Height, GraphicsUnit.Pixel);
                 project.Image = icon;
             }
-            surface.Controls.Add(project);
+            about.Controls.Add(project);
             Font hoverFont = null;
             project.MouseEnter += (sender, args) => {
                 if (hoverFont == null) hoverFont = new Font(project.Font, project.Font.Style | FontStyle.Underline);
@@ -507,7 +499,7 @@ internal sealed partial class ControlPanel
                 if (hoverFont != null) hoverFont.Dispose();
                 project.Image.Dispose();
             };
-            project.SetBounds(176, 350, 116, 38);
+            project.SetBounds(354, 4, 116, 38);
             project.Click += (sender, args) =>
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(projectUrl) { UseShellExecute = true });
 

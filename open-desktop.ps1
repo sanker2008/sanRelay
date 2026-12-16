@@ -62,10 +62,32 @@ function Stop-CodexDesktop($Running) {
     } while ([DateTime]::UtcNow -lt $deadline)
     if (@(Get-CodexDesktopProcesses).Count) { throw 'Codex desktop did not exit.' }
 }
+function Get-CodexExecutionAlias($Package) {
+    try {
+        $manifest = Get-AppxPackageManifest -Package $Package -ErrorAction Stop
+        $app = @($manifest.Package.Applications.Application) | Where-Object { $_.Id -eq 'App' } | Select-Object -First 1
+        if (-not $app) { $app = @($manifest.Package.Applications.Application) | Select-Object -First 1 }
+        $aliasNode = @($app.Extensions.Extension) | Where-Object { $_.Category -eq 'windows.appExecutionAlias' } | Select-Object -First 1
+        $alias = $aliasNode.AppExecutionAlias.ExecutionAlias.Alias
+        if ($alias) { return $alias }
+    } catch { }
+    'chatgpt-desktop.exe'
+}
+
 $package = Get-AppxPackage -Name 'OpenAI.Codex' | Sort-Object Version -Descending | Select-Object -First 1
 if (-not $package) { exit 23 }
 $desktop = Join-Path $package.InstallLocation 'app/ChatGPT.exe'
 if (-not (Test-Path -LiteralPath $desktop -PathType Leaf)) { exit 23 }
+$aliasName = Get-CodexExecutionAlias $package
+$launchCandidates = @($desktop)
+foreach ($candidate in @(
+    (Join-Path $env:LOCALAPPDATA ('Microsoft\WindowsApps\' + $package.PackageFamilyName + '\' + $aliasName)),
+    (Join-Path $env:LOCALAPPDATA ('Microsoft\WindowsApps\' + $aliasName))
+)) {
+    if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and ($launchCandidates -notcontains $candidate)) {
+        $launchCandidates += $candidate
+    }
+}
 # Use the notification executable. Its execution alias selects a separate desktop profile.
 $packageApps = Join-Path (Split-Path -Parent $package.InstallLocation) ("OpenAI.Codex_*__" + $package.PublisherId + "\app\ChatGPT.exe")
 $connection = Get-SharedConnection
@@ -111,12 +133,21 @@ $env:CODEX_APP_SERVER_FORCE_CLI = '0'
 # a local daemon, and the explicit WebSocket URL remains the transport.
 $env:CODEX_APP_SERVER_USE_LOCAL_DAEMON = '1'
 $env:NO_PROXY = (@($env:NO_PROXY, '127.0.0.1', 'localhost') | Where-Object { $_ }) -join ','
-$launch = New-Object Diagnostics.ProcessStartInfo($desktop)
-$launch.UseShellExecute = $false
-$launch.WorkingDirectory = $PSScriptRoot
-try { $process = [Diagnostics.Process]::Start($launch) }
-catch {
-    [Console]::Error.WriteLine('Could not start the Codex desktop application: ' + $_.Exception.GetBaseException().Message)
+$process = $null
+$launchError = $null
+foreach ($candidate in $launchCandidates) {
+    $launch = New-Object Diagnostics.ProcessStartInfo($candidate)
+    $launch.UseShellExecute = $false
+    $launch.WorkingDirectory = $PSScriptRoot
+    try {
+        $process = [Diagnostics.Process]::Start($launch)
+        if ($process) { break }
+    } catch {
+        $launchError = $_.Exception.GetBaseException().Message
+    }
+}
+if (-not $process) {
+    [Console]::Error.WriteLine('Could not start the Codex desktop application: ' + $launchError)
     exit 27
 }
 try {

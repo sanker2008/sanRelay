@@ -6,6 +6,9 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Windows.Forms;
 
+[assembly: AssemblyTitle("sanRelay Setup")]
+[assembly: AssemblyProduct("sanRelay")]
+
 internal static class Setup {
     [STAThread]
     static int Main(string[] args) {
@@ -47,9 +50,13 @@ internal static class Setup {
                 foreach (var relative in replaced) File.Move(Path.Combine(backup, relative), Path.Combine(target, relative));
                 throw;
             }
-            if (Directory.Exists(backup)) Directory.Delete(backup, true);
+            if (Directory.Exists(backup)) {
+                try { Directory.Delete(backup, true); } catch { }
+            }
             string app = Path.Combine(target, "Codex Link.exe");
             var programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+            string legacyShortcut = Path.Combine(programs, "Codex Link.lnk");
+            if (File.Exists(legacyShortcut)) File.Delete(legacyShortcut);
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
             dynamic shortcut = shell.CreateShortcut(Path.Combine(programs, "sanRelay.lnk"));
             shortcut.TargetPath = app; shortcut.WorkingDirectory = target; shortcut.Save();
