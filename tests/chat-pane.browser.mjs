@@ -18,6 +18,7 @@ const id = threads[0].id;
 const listThreads = [...threads.slice(0, 2), ...Array.from({ length: 19 }, (_, i) => ({
   id: randomUUID(), title: `List ${i}`, cwd: '/archive', updatedAt: 99 - i, status: 'idle',
 }))];
+listThreads[1].cwd = 'C:\\Users\\Admin\\Documents\\Codex\\2026-12-16\\new-chat';
 Object.assign(listThreads[2], { projectId: 'mixed', cwd: '/worktree', status: 'active' });
 listThreads[3].cwd = 'd:/WORK/second/';
 listThreads[4].cwd = 'D:\\one\\shared';
@@ -65,6 +66,8 @@ const server = createServer(async (req, res) => {
   if (pathname === '/api/presence') return json({ computerName: 'Test' });
   if (pathname === '/api/projects') return json({ projects: [
     { id: 'mixed', name: 'Mixed', roots: ['D:\\work\\second', '/different'] },
+    { id: 'shared-one', name: 'D:\\one\\shared', roots: ['D:\\one\\shared'] },
+    { id: 'shared-two', name: 'D:\\two\\shared', roots: ['D:\\two\\shared'] },
   ] });
   if (pathname === '/api/threads') {
     const workspace = process.cwd();
@@ -146,7 +149,11 @@ try {
   assert.equal(await groups.first().locator('.group-name').textContent(), 'Mixed');
   assert.equal(await mixed.locator('.group-count').textContent(), '2');
   assert.deepEqual(await groups.locator('.group-name small').allTextContents(), ['D:\\one\\shared', 'D:\\two\\shared']);
-  assert.equal(await groups.getByText('其他会话', { exact: true }).count(), 1);
+  assert.equal(await groups.getByText('new-chat', { exact: true }).count(), 0);
+  assert.equal(await groups.last().locator('.group-name').textContent(), '未分组');
+  assert.equal(await groups.last().locator('.group-count').textContent(), '16');
+  assert.equal(await groups.last().locator(`[data-thread-id="${listThreads[1].id}"]`).count(), 1);
+  assert.equal(await groups.last().locator(`[data-thread-id="${listThreads[6].id}"]`).count(), 1);
   for (const width of [320, 701, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 768 });
     assert.equal(await page.isVisible('#codex-list-sources'), false);

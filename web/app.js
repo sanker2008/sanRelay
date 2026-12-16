@@ -110,6 +110,10 @@ async function api(path, data, signal) {
 function showGate() {
   clearTimeout(connectionRetry);
   connectionRetry = undefined;
+  clearTimeout(wslTimer);
+  wslTimer = undefined;
+  wslWatch++;
+  wslWasWaking = false;
   clearImageCache();
   setComputerName('');
   if (remotePage) {
@@ -119,6 +123,8 @@ function showGate() {
   }
   clearInterval(presenceTimer);
   presenceTimer = undefined;
+  codexPane.setWslWaking('');
+  agyPane?.setWslWaking('');
   codexPane.reset();
   agyPane?.reset();
   agyVisible = false;
@@ -135,6 +141,7 @@ function showApp() {
   startPresence();
   codexPane.activate(routes().codex);
   syncAntigravityPane();
+  void checkWsl();
 }
 
 function setComputerName(name) {
@@ -297,6 +304,84 @@ async function checkAgyDesktop(action, polling = false) {
   agyDesktopTimer = setTimeout(() => void checkAgyDesktop(undefined, true), 2500);
 }
 
+const wslSection = $('wsl-section');
+const wslToggle = $('wsl-toggle');
+const wslStatus = $('wsl-status');
+let wslWatch = 0;
+let wslTimer;
+let wslWasWaking = false;
+
+function wslWakingMessage(status) {
+  if (!status?.waking) return '';
+  const names = (status.wakingDistros?.length ? status.wakingDistros : status.installed || []).join('、');
+  return names ? `正在唤醒 WSL（${names}）…` : '正在唤醒 WSL…';
+}
+
+function renderWsl(status) {
+  const wakingText = wslWakingMessage(status);
+  codexPane.setWslWaking(wakingText);
+  agyPane?.setWslWaking(wakingText);
+  if (!status?.available) {
+    wslSection.hidden = true;
+    return;
+  }
+  wslSection.hidden = false;
+  wslToggle.checked = Boolean(status.enabled);
+  wslToggle.disabled = Boolean(status.waking);
+  if (status.waking) {
+    wslStatus.textContent = wakingText;
+  } else if (status.error) {
+    wslStatus.textContent = status.error;
+  } else if (status.active) {
+    wslStatus.textContent = `已连接 ${status.running.join('、')}，会话列表与新建会话已包含 WSL。`;
+  } else if (status.running?.length) {
+    wslStatus.textContent = `已关闭 WSL 会话连接（${status.running.join('、')} 仍在后台运行）。`;
+  } else {
+    wslStatus.textContent = `检测到 ${status.installed.join('、')} 当前未运行。开启后将唤醒并加载会话。`;
+  }
+}
+
+async function checkWsl(enabled) {
+  clearTimeout(wslTimer);
+  const watch = ++wslWatch;
+  const toggling = typeof enabled === 'boolean';
+  if (toggling) {
+    wslToggle.disabled = true;
+    wslStatus.textContent = enabled ? '正在唤醒 WSL…' : '正在关闭 WSL 会话连接…';
+  }
+  try {
+    const status = await api('/api/projects/wsl', toggling ? { enabled } : undefined, AbortSignal.timeout(8000));
+    if (watch !== wslWatch) return;
+    renderWsl(status);
+    const finishedWake = wslWasWaking && !status.waking;
+    wslWasWaking = Boolean(status.waking);
+    if (status.waking) {
+      wslTimer = setTimeout(() => void checkWsl(), 1200);
+      return;
+    }
+    if (toggling || finishedWake) {
+      codexPane.refreshWslState();
+      agyPane?.refreshWslState();
+    }
+  } catch (error) {
+    if (watch !== wslWatch) return;
+    if (error.status === 404) {
+      wslSection.hidden = true;
+      codexPane.setWslWaking('');
+      agyPane?.setWslWaking('');
+      return;
+    }
+    if (toggling) {
+      wslToggle.checked = !enabled;
+      wslToggle.disabled = false;
+      wslStatus.textContent = error.message;
+    }
+  }
+}
+wslToggle.addEventListener('change', () => {
+  void checkWsl(wslToggle.checked);
+});
+
 const settingsLimit = $('settings-limit');
 for (const option of $('codex-recent-limit').options) settingsLimit.add(option.cloneNode(true));
 function activeLimit() {
@@ -315,6 +400,7 @@ function showSettings() {
   $('desktop-heading').focus({ preventScroll: true });
   void checkDesktop();
   void checkAgyDesktop();
+  void checkWsl();
 }
 $('desktop-controls').addEventListener('click', showSettings);
 desktopDialog.addEventListener('close', () => {

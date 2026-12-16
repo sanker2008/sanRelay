@@ -8,7 +8,8 @@ import { gzip } from 'node:zlib';
 import { Access, acceptsGzip, selectListener, setWebHeaders } from './lib/access.mjs';
 import { Codex, RpcError } from './lib/codex.mjs';
 import { Antigravity } from './lib/antigravity.mjs';
-import { Conversations, HttpError, publicError, recentLimits } from './lib/conversations.mjs';
+import { CodexRouter, Conversations, HttpError, publicError, recentLimits } from './lib/conversations.mjs';
+import { WslManager } from './lib/wsl.mjs';
 import { Presence, computerDisplayName } from './lib/presence.mjs';
 import { ImageStore, imageCount, imageRequestLimit } from './lib/images.mjs';
 import { runtimeFile, serviceSocket, writeState } from './lib/service-control.mjs';
@@ -34,10 +35,21 @@ const compress = promisify(gzip);
 const access = new Access(runtimeFile('pairing', port));
 const initialPin = process.env.CODEX_LINK_INITIAL_PIN;
 delete process.env.CODEX_LINK_INITIAL_PIN;
-const codex = new Codex(options.codex ?? 'codex.exe', workspace, runtimeFile('desktop', port), () => access.refreshPin());
+const codex = options['agy-only'] ? null : new Codex(options.codex ?? 'codex.exe', workspace, runtimeFile('desktop', port), () => access.refreshPin());
 const imageStore = new ImageStore(fileURLToPath(new URL('./.runtime/images/', import.meta.url)));
-const conversations = new Conversations(codex, workspace, imageStore);
-const antigravity = new Antigravity(workspace, imageStore, { permitNetwork: permitAgyNetwork });
+const hostConversations = codex ? new Conversations(codex, workspace, imageStore) : null;
+let conversations;
+let antigravity;
+const wslManager = new WslManager({
+  stateFile: runtimeFile('wsl', port),
+  onDisable: () => {
+    conversations?.closeWsl();
+    antigravity?.closeWsl();
+  },
+});
+const wslProvider = () => wslManager.getActiveDistros();
+conversations = new CodexRouter({ host: hostConversations, wslProvider, imageStore });
+antigravity = new Antigravity(workspace, imageStore, { permitNetwork: permitAgyNetwork, wsl: wslProvider });
 const controlToken = randomBytes(32).toString('hex');
 const gatewayToken = randomBytes(32).toString('hex');
 const web = new WebService(port, gatewayToken);
@@ -308,9 +320,21 @@ async function handle(req, res) {
     if (!agy) void conversations.follow(id).catch(() => {});
     return;
   }
+  if (path === '/api/projects/wsl') {
+    if (req.method === 'GET') return json(res, 200, await wslManager.status());
+    if (req.method === 'POST') {
+      const { enabled } = await body(req);
+      if (typeof enabled !== 'boolean') throw new HttpError(400, '请求内容无效。');
+      const status = await wslManager.setEnabled(enabled);
+      return json(res, status.waking ? 202 : 200, status);
+    }
+    throw new HttpError(405, '此请求方式不可用。');
+  }
   if (path === '/api/projects/antigravity' && req.method === 'GET') {
-    const [projects, desktop] = await Promise.all([antigravity.projects(), antigravity.desktopStatus()]);
-    return json(res, 200, { projects, desktop });
+    const [projects, desktop, wsl] = await Promise.all([
+      antigravity.projects(), antigravity.desktopStatus(), antigravity.wslDistros(),
+    ]);
+    return json(res, 200, { projects, desktop, wsl });
   }
   if (path === '/api/threads/antigravity') {
     if (req.method === 'GET') {
@@ -345,7 +369,7 @@ async function handle(req, res) {
     }
     return json(res, 200, { ok: true });
   }
-  if (options['agy-only']) throw new HttpError(503, '电脑上未配置 Codex。', 'codex_unavailable');
+  if (options['agy-only'] && !(await conversations.hasAny())) throw new HttpError(503, '电脑上未配置 Codex。', 'codex_unavailable');
   if (path === '/api/threads' && req.method === 'GET') {
     const archived = url.searchParams.get('archived') === '1';
     const requested = Number(url.searchParams.get('limit') ?? 20);
@@ -355,7 +379,8 @@ async function handle(req, res) {
     return json(res, 200, await conversations.list(archived, archived ? 20 : requested, cursor));
   }
   if (path === '/api/projects' && req.method === 'GET') {
-    return json(res, 200, { projects: await conversations.projects() });
+    const [projects, wsl] = await Promise.all([conversations.projects(), conversations.wslDistros()]);
+    return json(res, 200, { projects, wsl });
   }
   if (path === '/api/threads' && req.method === 'POST') {
     const { cwd, projectId } = await body(req);
@@ -408,13 +433,13 @@ const server = createServer({ requestTimeout: 30_000, headersTimeout: 15_000 }, 
 
 server.on('error', (error) => {
   console.error('共享服务启动失败 ' + (error.code ?? error.name));
-  codex.close();
+  codex?.close();
   process.exitCode = 1;
 });
 server.listen(serviceSocket(port), async () => {
   try {
     access.start(initialPin);
-    if (!options['agy-only']) {
+    if (codex) {
       try { await codex.connect(); }
       catch { console.error('Codex 连接失败。网页仍可使用 Antigravity，打开 Codex 会话时将重试。'); }
     }
@@ -440,7 +465,7 @@ function stop() {
   for (const { res } of streams) res.end();
   antigravity.close();
   conversations.close();
-  codex.close();
+  codex?.close();
   server.close();
 }
 

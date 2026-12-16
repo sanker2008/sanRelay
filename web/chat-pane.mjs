@@ -186,6 +186,7 @@ function icon(name) {
 }
 
 function folderName(path) {
+  if (path === '/') return '/';
   return path?.split(/[\\/]/).filter(Boolean).at(-1) ?? '本机';
 }
 
@@ -362,7 +363,7 @@ export function mountChatPane(root, provider, api, navigate) {
     if ([...recentLimit.options].some((option) => option.value === saved)) recentLimit.value = saved;
   } catch {}
   const state = {
-    archived: false, threads: [], projects: [], desktop: null, workspace: '', selected: null, turns: [],
+    archived: false, threads: [], projects: [], wsl: [], desktop: null, workspace: '', selected: null, turns: [],
     cursor: null, events: null, reconnect: null, run: null, selection: 0, refreshing: 0, conversationRequest: null,
     sending: false, stopping: false, steered: false, chatLoading: false, readingImages: false, attachments: [],
   };
@@ -423,6 +424,9 @@ export function mountChatPane(root, provider, api, navigate) {
   }
 
   function sourceBadge(thread) {
+    if (thread.wsl) {
+      return { kind: 'wsl', label: isAgy && thread.desktop ? 'WSL 桌面' : 'WSL' };
+    }
     if (!isAgy) return null;
     const kind = thread.desktop ? 'desktop' : thread.source;
     const labels = { desktop: '桌面', cli: 'CLI', ide: 'IDE' };
@@ -507,16 +511,22 @@ export function mountChatPane(root, provider, api, navigate) {
     }
     const groups = new Map();
     const names = new Map();
+    const ungrouped = [];
     for (const row of rows) {
       const { cwd, projectId } = row.thread;
       const dir = cwd && normalizeDirKey(cwd);
       const project = projectId ? ids.get(projectId) : roots.get(dir);
       const id = projectId || project?.id;
-      const key = id ? 'project:' + id : dir ? 'dir:' + dir : 'other';
+      if (!id) {
+        ungrouped.push(row);
+        continue;
+      }
+      const key = 'project:' + id;
       if (!groups.has(key)) {
         const name = project?.name;
-        const label = name ? (projectPath(name) ? folderName(name) : name) : cwd ? folderName(cwd) : '其他会话';
-        const group = { key, label, detail: cwd || project?.roots?.[0] || id, rows: [] };
+        const label = name ? (projectPath(name) ? folderName(name) : name) : cwd ? folderName(cwd) : id;
+        const detail = (name && projectPath(name) ? name : '') || project?.roots?.[0] || cwd || id;
+        const group = { key, label, detail, rows: [] };
         const previous = names.get(label);
         if (previous) previous.ambiguous = group.ambiguous = true;
         names.set(label, group);
@@ -525,7 +535,9 @@ export function mountChatPane(root, provider, api, navigate) {
       groups.get(key).rows.push(row);
     }
     // Insertion order follows the first (active or most recent) conversation.
-    return [...groups.values()];
+    return ungrouped.length
+      ? [...groups.values(), { key: 'other', label: '未分组', rows: ungrouped }]
+      : [...groups.values()];
   }
 
   function threadRow({ thread, draft, active }, mode) {
@@ -537,7 +549,7 @@ export function mountChatPane(root, provider, api, navigate) {
     if (draft && (mode !== 'status' || active)) title.prepend(element('span', 'thread-draft', '草稿'));
     const sub = element('span', 'thread-sub');
     const source = sourceBadge(thread);
-    if (source && (mode !== 'project' || source.kind === 'ide')) {
+    if (source && (mode !== 'project' || source.kind === 'ide' || source.kind === 'wsl')) {
       const tag = element('span', 'thread-source', source.label);
       tag.dataset.source = source.kind;
       sub.append(tag);
@@ -717,7 +729,8 @@ export function mountChatPane(root, provider, api, navigate) {
     $('title').textContent = state.selected.title;
     const source = sourceBadge(state.selected);
     const cwdText = state.selected.cwd ?? '';
-    $('cwd').textContent = [source?.label, cwdText].filter(Boolean).join(' · ');
+    const fullPrefix = state.selected.wsl ? `${source?.label ?? 'WSL'} · ${state.selected.wsl}` : source?.label;
+    $('cwd').textContent = [fullPrefix, cwdText].filter(Boolean).join(' · ');
     $('cwd-short').textContent = [source?.label, cwdText && folderName(cwdText)].filter(Boolean).join(' · ');
     const choice = modelChoices.get(state.selected.id);
     const model = choice?.name ?? state.selected.model;
@@ -1409,7 +1422,7 @@ export function mountChatPane(root, provider, api, navigate) {
     return projectPath(path) || path;
   }
 
-  function populateAgyProjects(select, projects) {
+  function populateAgyProjects(select, projects, wsl = []) {
     select.replaceChildren(new Option('不选项目（桌面会话）', outsideProjectValue));
     const named = document.createElement('optgroup');
     named.label = '电脑上的桌面项目';
@@ -1426,24 +1439,36 @@ export function mountChatPane(root, provider, api, navigate) {
     if (named.children.length) select.append(named);
     if (paths.children.length) select.append(paths);
     select.append(new Option('CLI Project（按目录新建）', ''));
+    for (const entry of wsl) {
+      select.append(new Option('WSL CLI · ' + entry.distro, 'wsl:' + entry.distro));
+    }
     select.selectedIndex = 0;
     try {
       const previous = localStorage.getItem('codex-link.agy-project');
-      if (listSource === 'cli') select.value = '';
-      else if (previous === outsideProjectValue) select.value = previous;
+      if (listSource === 'cli') {
+        select.value = previous?.startsWith('wsl:') && wsl.some(w => 'wsl:' + w.distro === previous) ? previous : '';
+      } else if (previous === outsideProjectValue) select.value = previous;
       else if (projects.some(p => p.id === previous)) select.value = previous;
+      else if (wsl.some(w => 'wsl:' + w.distro === previous)) select.value = previous;
     } catch {}
+  }
+
+  function isWslTargetSelected() {
+    const value = $('project').value;
+    if (value.startsWith('wsl:')) return true;
+    return Boolean(state.projects.find(({ id }) => id === value)?.wsl);
   }
 
   function syncCustomWorkspace() {
     const input = $('workspace-custom');
-    const custom = isAgy && $('workspace').value === customWorkspaceValue;
+    const custom = $('workspace').value === customWorkspaceValue;
     const path = $('workspace-path');
     path.textContent = custom ? '' : $('workspace').value;
     path.hidden = !path.textContent || $('workspace').hidden;
     input.hidden = input.labels[0].hidden = !custom;
     input.required = custom;
     input.disabled = !custom;
+    input.placeholder = isWslTargetSelected() ? '例如 /home/user/my-project' : '例如 D:\\aidev\\my-project';
     if (custom && !input.value.trim()) {
       try { input.value = localStorage.getItem(customWorkspaceKey) ?? ''; } catch {}
     }
@@ -1466,8 +1491,12 @@ export function mountChatPane(root, provider, api, navigate) {
   }
 
   function updateWorkspaceOptions() {
-    const ungroupedDesktop = isAgy && $('project').value === outsideProjectValue;
-    const project = state.projects.find(({ id }) => id === $('project').value);
+    const projectValue = $('project').value;
+    const wslDistro = projectValue.startsWith('wsl:') && !projectValue.slice(4).includes(':')
+      ? projectValue.slice(4) : null;
+    const wslEntry = wslDistro ? state.wsl.find(entry => entry.distro === wslDistro) : null;
+    const ungroupedDesktop = isAgy && projectValue === outsideProjectValue;
+    const project = state.projects.find(({ id }) => id === projectValue);
     const native = Boolean(isAgy && (ungroupedDesktop || project));
     const selectedDisabled = $('project').selectedOptions[0]?.disabled === true;
     $('desktop-model').hidden = $('desktop-model').labels[0].hidden = !native;
@@ -1494,6 +1523,8 @@ export function mountChatPane(root, provider, api, navigate) {
             ? '桌面端未连接，请先启动或改选 CLI Project。'
             : '请启动 Antigravity 并在 Automations 启用「sanRelay 桌面会话」，或改选 CLI Project。';
         }
+      } else if (wslEntry) {
+        note.textContent = '会话保存在 WSL (' + wslEntry.distro + ') CLI。';
       } else {
         note.textContent = state.projects.length
           ? '会话保存在 CLI。'
@@ -1518,20 +1549,37 @@ export function mountChatPane(root, provider, api, navigate) {
         seen.add(key);
         options.push(new Option(label, path));
       };
-      for (const item of state.projects) {
-        for (const rootPath of item.roots ?? []) {
-          addDirectory(rootPath, projectPath(item.name) || item.name === folderName(rootPath)
-            ? folderName(rootPath) : item.name + ' · ' + folderName(rootPath));
+      if (wslEntry) {
+        for (const rootPath of wslEntry.roots ?? []) addDirectory(rootPath);
+        addDirectory(wslEntry.home);
+        for (const thread of state.threads) {
+          if (thread.wsl === wslEntry.distro) addDirectory(thread.cwd);
+        }
+      } else {
+        for (const item of state.projects) {
+          for (const rootPath of item.roots ?? []) {
+            addDirectory(rootPath, projectPath(item.name) || item.name === folderName(rootPath)
+              ? folderName(rootPath) : item.name + ' · ' + folderName(rootPath));
+          }
+        }
+        addDirectory(state.workspace);
+        for (const thread of state.threads) {
+          if (!thread.wsl) addDirectory(thread.cwd);
         }
       }
-      addDirectory(state.workspace);
-      for (const { cwd } of state.threads) addDirectory(cwd);
       if (!options.length) options.push(new Option('服务工作目录', ''));
       options.push(new Option('手动输入其他目录…', customWorkspaceValue));
       setDirectories(options);
       return;
     }
-    const roots = project?.roots.length ? project.roots : [state.workspace, ...state.threads.slice(0, 100).map(({ cwd }) => cwd)];
+    if (wslEntry) {
+      const known = new Set([wslEntry.home, ...state.threads.filter(t => t.wsl === wslEntry.distro).map(t => t.cwd)].filter(Boolean));
+      const options = [...known].map((path) => new Option(folderName(path), path));
+      options.push(new Option('手动输入其他目录…', customWorkspaceValue));
+      setDirectories(options);
+      return;
+    }
+    const roots = project?.roots.length ? project.roots : [state.workspace, ...state.threads.filter(t => !t.wsl).slice(0, 100).map(({ cwd }) => cwd)];
     const known = new Set(roots);
     setDirectories([...known].filter(Boolean).map((path) => new Option(folderName(path), path)));
   }
@@ -1559,9 +1607,11 @@ export function mountChatPane(root, provider, api, navigate) {
     dialog.showModal();
     let projects = [];
     let desktop = null;
+    let wsl = [];
     try {
       const result = await api(isAgy ? '/api/projects/antigravity' : '/api/projects');
       projects = result.projects ?? [];
+      wsl = result.wsl ?? [];
       if (active()) {
         listProjects = projects;
         if (listMode === 'project') renderList();
@@ -1575,9 +1625,19 @@ export function mountChatPane(root, provider, api, navigate) {
     }
     if (!active()) return;
     state.projects = projects;
+    state.wsl = wsl;
     state.desktop = desktop;
-    if (isAgy) populateAgyProjects(select, projects);
-    else select.replaceChildren(new Option('未分组', ''), ...projects.map(({ id, name }) => new Option(name, id)));
+    if (isAgy) populateAgyProjects(select, projects, wsl);
+    else {
+      select.replaceChildren(new Option('未分组', ''), ...projects.map(project =>
+        new Option(project.wsl ? `${project.name} (WSL · ${project.wsl})` : project.name, project.id)));
+      if (wsl.length) {
+        const wslGroup = document.createElement('optgroup');
+        wslGroup.label = 'WSL';
+        for (const entry of wsl) wslGroup.append(new Option('WSL · ' + entry.distro, 'wsl:' + entry.distro));
+        select.append(wslGroup);
+      }
+    }
     updateWorkspaceOptions();
     select.hidden = $('project').labels[0].hidden = false;
     select.disabled = false;
@@ -1644,19 +1704,20 @@ export function mountChatPane(root, provider, api, navigate) {
   $('new-form').addEventListener('submit', (event) => {
     event.preventDefault();
     if ($('new-create').disabled || $('project').selectedOptions[0]?.disabled) return;
-    const isCustomWorkspace = isAgy && $('workspace').value === customWorkspaceValue;
+    const isCustomWorkspace = $('workspace').value === customWorkspaceValue;
     const cwd = isCustomWorkspace ? $('workspace-custom').value.trim() : $('workspace').value;
     if (isCustomWorkspace && !cwd) {
-      $('new-error').textContent = '请输入电脑上的绝对目录路径。';
+      $('new-error').textContent = isWslTargetSelected() ? '请输入 WSL 中的绝对目录路径。' : '请输入电脑上的绝对目录路径。';
       $('workspace-custom').focus();
       return;
     }
     const projectId = $('project').value === '__placeholder__' ? '' : $('project').value;
+    const desktopProject = isAgy && projectId && !projectId.startsWith('wsl:');
     void during(event.currentTarget, async () => {
       const { thread } = await api(listPath, {
         projectId: projectId || undefined,
-        cwd: isAgy && projectId ? undefined : cwd || undefined,
-        model: isAgy && projectId ? $('desktop-model').value || undefined : undefined,
+        cwd: desktopProject ? undefined : cwd || undefined,
+        model: desktopProject ? $('desktop-model').value || undefined : undefined,
       });
       if (isAgy) {
         try {
@@ -1665,7 +1726,7 @@ export function mountChatPane(root, provider, api, navigate) {
         } catch {}
       }
       $('new-dialog').close();
-      if (isAgy) setListSource(projectId ? 'desktop' : 'cli');
+      if (isAgy) setListSource(desktopProject ? 'desktop' : 'cli');
       if (state.archived) await switchList(false);
       else void refreshList().catch(() => {});
       await openThread(thread);
@@ -1744,7 +1805,9 @@ export function mountChatPane(root, provider, api, navigate) {
     if (!state.selected) return;
     $('name').value = state.selected.title.slice(0, 160);
     $('file-access').value = savedAccess(state.selected.id);
-    $('manage-project-path').textContent = state.selected.cwd || '未记录';
+    $('manage-project-path').textContent = state.selected.wsl
+      ? `WSL (${state.selected.wsl}): ${state.selected.cwd || '未记录'}`
+      : state.selected.cwd || '未记录';
     $('archive-action').textContent = state.archived ? '恢复' : '归档';
     $('manage-error').textContent = '';
     $('copy-thread').disabled = state.chatLoading || !$('retry-history').hidden ||
@@ -1985,6 +2048,7 @@ export function mountChatPane(root, provider, api, navigate) {
       catalogRequest = null;
       listProjects = undefined;
       state.projects = [];
+      state.wsl = [];
       state.desktop = null;
       state.workspace = '';
       clearSelection();
@@ -1995,6 +2059,17 @@ export function mountChatPane(root, provider, api, navigate) {
     },
     pollList() {
       if (connected && !paused && !state.selected && !state.archived) void refreshList(true).catch(() => {});
+    },
+    setWslWaking(text) {
+      const banner = $('wsl-banner');
+      if (!banner) return;
+      banner.textContent = text || '';
+      banner.hidden = !text;
+    },
+    refreshWslState() {
+      listProjects = undefined;
+      if (!connected || paused) return;
+      void refreshList(false).catch(() => {});
     },
   };
 }

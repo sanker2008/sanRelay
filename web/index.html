@@ -65,6 +65,7 @@
           </div>
           <button data-ui="list-new" class="primary icon-button" type="button" aria-haspopup="dialog" aria-controls="new-dialog"><svg class="icon" aria-hidden="true"><use href="./icons.svg#plus"/></svg></button>
         </div>
+        <p data-ui="wsl-banner" class="wsl-banner status working" role="status" hidden></p>
         <nav data-ui="threads" class="threads" aria-label="会话列表">
           <div data-ui="thread-rows" class="thread-rows"></div>
           <button data-ui="more-threads" type="button" class="quiet more-threads" hidden>加载更多会话</button>
@@ -276,6 +277,16 @@
             <button id="agy-desktop-confirm" class="primary settings-action" type="button">确认重启</button>
           </div>
         </div>
+      </section>
+      <section id="wsl-section" class="desktop-section" aria-labelledby="wsl-heading" hidden>
+        <div class="wsl-header">
+          <h3 id="wsl-heading">WSL 会话</h3>
+          <label class="switch">
+            <input id="wsl-toggle" type="checkbox" role="switch" aria-labelledby="wsl-heading" aria-describedby="wsl-status">
+            <span class="switch-slider" aria-hidden="true"></span>
+          </label>
+        </div>
+        <p id="wsl-status" class="settings-status" role="status"></p>
       </section>
     </form>
   </dialog>
