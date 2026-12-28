@@ -29,3 +29,20 @@ test('phone turns apply file policy and bind a single approval to its turn', asy
   assert.equal(result, 'accept');
   assert.throws(() => chats.decide(thread.id, permission.key, 'accept'), { status: 409 });
 });
+
+test('new phone threads pass the selected sandbox or inherit the Codex default', async () => {
+  const codex = new EventEmitter();
+  const chats = new Conversations(codex, process.cwd(), {});
+  const requests = [];
+  codex.call = async (method, params) => {
+    assert.equal(method, 'thread/start');
+    requests.push(params);
+    return { thread: { id: String(requests.length), cwd: params.cwd } };
+  };
+  for (const access of [undefined, 'workspaceWrite', 'readOnly']) {
+    await chats.create(undefined, undefined, access);
+  }
+  await assert.rejects(chats.create(undefined, undefined, 'invalid'), { status: 400 });
+  assert.deepEqual(requests.map(({ sandbox }) => sandbox), [undefined, 'workspace-write', 'read-only']);
+  assert.ok(!Object.hasOwn(requests[0], 'sandbox'));
+});

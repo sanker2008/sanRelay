@@ -155,6 +155,12 @@
           <p data-ui="workspace-path" class="status" hidden></p>
           <label for="workspace-custom" hidden>自定义目录路径</label>
           <input data-ui="workspace-custom" name="workspaceCustom" type="text" placeholder="例如 D:\aidev\my-project" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="next" maxlength="4096" hidden>
+          <label for="new-file-access">会话文件权限</label>
+          <select data-ui="new-file-access">
+            <option value="">沿用此项目的 Codex 默认权限</option>
+            <option value="workspaceWrite">可写当前工作区</option>
+            <option value="readOnly">只读</option>
+          </select>
           <label for="desktop-model" hidden>模型</label>
           <select data-ui="desktop-model" name="desktopModel" hidden>
             <option value="">桌面默认模型</option>

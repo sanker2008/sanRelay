@@ -17,7 +17,7 @@ import { WebService } from './lib/web-service.mjs';
 
 const { values: options } = parseArgs({
   options: {
-    host: { type: 'string', default: '127.0.0.1' },
+    host: { type: 'string', default: 'auto' },
     port: { type: 'string', default: '8765' },
     workspace: { type: 'string', default: process.cwd() },
     codex: { type: 'string', default: process.env.CODEX_LINK_EXECUTABLE || process.env.CODEX_LAN_EXECUTABLE },
@@ -383,10 +383,10 @@ async function handle(req, res) {
     return json(res, 200, { projects, wsl });
   }
   if (path === '/api/threads' && req.method === 'POST') {
-    const { cwd, projectId } = await body(req);
+    const { cwd, projectId, fileAccess } = await body(req);
     const directory = cwd == null ? undefined : input(cwd, 4096, '工作目录');
     const project = projectId == null ? undefined : input(projectId, 256, '项目');
-    return json(res, 201, { thread: await conversations.create(directory, project) });
+    return json(res, 201, { thread: await conversations.create(directory, project, fileAccess) });
   }
   const match = idRoute.exec(path);
   if (!match) throw new HttpError(404, '页面不存在。');

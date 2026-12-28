@@ -318,6 +318,7 @@ export function mountChatPane(root, provider, api, navigate) {
   $('list-sources').hidden = !isAgy;
   if (isAgy) $('archived').remove();
   $('manage-fields').hidden = $('manage-save').hidden = $('archive-action').hidden = isAgy;
+  $('new-file-access').hidden = root.querySelector('label[for="' + $('new-file-access').id + '"]').hidden = isAgy;
   $('name').disabled = $('file-access').disabled = isAgy;
   if (isAgy) $('manage-close').textContent = '关闭';
   let listSource = 'desktop';
@@ -1716,9 +1717,13 @@ export function mountChatPane(root, provider, api, navigate) {
     void during(event.currentTarget, async () => {
       const { thread } = await api(listPath, {
         projectId: projectId || undefined,
+        fileAccess: isAgy ? undefined : $('new-file-access').value || undefined,
         cwd: desktopProject ? undefined : cwd || undefined,
         model: desktopProject ? $('desktop-model').value || undefined : undefined,
       });
+      if (!isAgy && $('new-file-access').value) {
+        try { localStorage.setItem(draftPrefix + 'access:' + thread.id, $('new-file-access').value); } catch {}
+      }
       if (isAgy) {
         try {
           localStorage.setItem('codex-link.agy-project', projectId);

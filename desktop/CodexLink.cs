@@ -505,8 +505,8 @@ internal sealed partial class ControlPanel : Form
         adapters.Items.Clear();
         adapters.Items.AddRange(choices);
         int index = Array.FindIndex(choices, choice => choice.Address.Equals(preferred));
-        // Never substitute a different LAN interface for one that disappeared.
-        adapters.SelectedIndex = index >= 0 ? index : preferred == null ? 0 : choices.Length - 1;
+        // Follow the active LAN when DHCP or the attached network changes.
+        adapters.SelectedIndex = index >= 0 ? index : 0;
     }
 
     private IPAddress PreferredAddress(WebSnapshot web)
@@ -516,7 +516,7 @@ internal sealed partial class ControlPanel : Form
             return IPAddress.TryParse(web.address, out saved) ? saved : IPAddress.Loopback;
         if (web != null && !String.IsNullOrEmpty(web.lastAddress))
             return IPAddress.TryParse(web.lastAddress, out saved) ? saved : IPAddress.Loopback;
-        return lastAddress ?? (web == null ? null : IPAddress.Loopback);
+        return lastAddress;
     }
 
     private static string ReadSharedFile(string path)
