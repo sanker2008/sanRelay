@@ -344,10 +344,10 @@ async function handle(req, res) {
       if (source !== null && !['desktop', 'cli'].includes(source)) throw new HttpError(400, '请选择桌面或 CLI。');
       return json(res, 200, await antigravity.list(limit, source, url.searchParams.get('cursor')));
     }
-    const { cwd, projectId, firstMessage, model } = await body(req);
+    const { cwd, projectId, firstMessage, model, permissionMode } = await body(req);
     return json(res, 201, { thread: await antigravity.create(
       cwd == null ? undefined : input(cwd, 4096, '工作目录'),
-      projectId == null ? undefined : input(projectId, 256, '项目'), firstMessage, model) });
+      projectId == null ? undefined : input(projectId, 256, '项目'), firstMessage, model, permissionMode) });
   }
   const agyMatch = agyRoute.exec(path);
   if (agyMatch) {

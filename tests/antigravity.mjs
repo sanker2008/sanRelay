@@ -828,3 +828,21 @@ test('loaded CLI follows external history without losing or duplicating unflushe
     assert.deepEqual(await texts(), [...old, ...other, 'repeat', 'local']);
   }
 });
+
+test('CLI creation applies the requested permission mode before returning the draft', async t => {
+  const root = await profiles(t);
+  const agent = new Agent();
+  const applied = [];
+  agent.call = async (method, params) => {
+    if (method === 'session/new') return { sessionId: agent.id, modes: {
+      currentModeId: 'auto', availableModes: [{ id: 'auto' }, { id: 'accept-edits' }],
+    } };
+    assert.equal(method, 'session/set_mode');
+    applied.push(params);
+  };
+  const backend = new Antigravity(process.cwd(), {}, { clients: agent, desktopDir: join(root.path, 'antigravity') });
+  t.after(() => backend.close());
+  await backend.create(undefined, undefined, undefined, undefined, 'accept-edits');
+  assert.deepEqual(applied, [{ sessionId: agent.id, modeId: 'accept-edits' }]);
+  await assert.rejects(backend.create(undefined, undefined, undefined, undefined, 'plan'), { status: 400 });
+});

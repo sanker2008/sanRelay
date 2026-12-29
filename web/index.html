@@ -161,6 +161,14 @@
             <option value="workspaceWrite">可写当前工作区</option>
             <option value="readOnly">只读</option>
           </select>
+          <label for="agy-mode" hidden>会话权限</label>
+          <select data-ui="agy-mode" hidden>
+            <option value="">沿用 Antigravity CLI 设置</option>
+            <option value="auto">自动模式</option>
+            <option value="accept-edits">允许工作区编辑</option>
+            <option value="plan">规划模式</option>
+          </select>
+          <p data-ui="desktop-permissions" class="status" hidden>文件权限沿用 Antigravity 桌面项目设置。</p>
           <label for="desktop-model" hidden>模型</label>
           <select data-ui="desktop-model" name="desktopModel" hidden>
             <option value="">桌面默认模型</option>

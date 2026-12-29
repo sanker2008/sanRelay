@@ -715,7 +715,11 @@ export function mountChatPane(root, provider, api, navigate) {
   // changes height, without pulling readers away from earlier messages.
   const transcript = $('transcript');
   let followEnd = true;
+  let previousScrollTop = 0;
   transcript.addEventListener('scroll', () => {
+    const movingUp = transcript.scrollTop < previousScrollTop;
+    previousScrollTop = transcript.scrollTop;
+    if (movingUp && transcript.scrollTop <= 32) void loadOlder();
     followEnd = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 24;
   }, { passive: true });
   const resize = new ResizeObserver(() => {
@@ -1500,6 +1504,8 @@ export function mountChatPane(root, provider, api, navigate) {
     const project = state.projects.find(({ id }) => id === projectValue);
     const native = Boolean(isAgy && (ungroupedDesktop || project));
     const selectedDisabled = $('project').selectedOptions[0]?.disabled === true;
+    $('agy-mode').hidden = $('agy-mode').labels[0].hidden = !isAgy || native || selectedDisabled;
+    $('desktop-permissions').hidden = !native || selectedDisabled;
     $('desktop-model').hidden = $('desktop-model').labels[0].hidden = !native;
     const note = $('project-destination');
     const startAgyButton = $('start-agy-desktop');
@@ -1719,6 +1725,7 @@ export function mountChatPane(root, provider, api, navigate) {
         projectId: projectId || undefined,
         fileAccess: isAgy ? undefined : $('new-file-access').value || undefined,
         cwd: desktopProject ? undefined : cwd || undefined,
+        permissionMode: isAgy && !desktopProject ? $('agy-mode').value || undefined : undefined,
         model: desktopProject ? $('desktop-model').value || undefined : undefined,
       });
       if (!isAgy && $('new-file-access').value) {
@@ -1963,7 +1970,9 @@ export function mountChatPane(root, provider, api, navigate) {
     }
   });
 
-  $('older').addEventListener('click', async () => {
+  $('older').addEventListener('click', loadOlder);
+  async function loadOlder() {
+    if (!state.selected || !state.cursor || state.chatLoading || $('older').disabled) return;
     const selection = state.selection;
     const scroller = $('transcript');
     $('older').disabled = true;
@@ -1976,6 +1985,7 @@ export function mountChatPane(root, provider, api, navigate) {
       const ids = new Set(state.turns.map((turn) => turn.id));
       state.turns = [...result.turns.filter((turn) => !ids.has(turn.id)), ...state.turns];
       state.cursor = result.cursor;
+      followEnd = false;
       renderChat();
       scroller.scrollTop = top + scroller.scrollHeight - height;
     } catch (error) {
@@ -1983,7 +1993,7 @@ export function mountChatPane(root, provider, api, navigate) {
     } finally {
       if (selection === state.selection) $('older').disabled = false;
     }
-  });
+  }
 
   function resyncRun() {
     disconnectEvents();

@@ -327,6 +327,8 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   historyFailure = null;
   await open();
+  assert.equal(await page.isVisible('#agent-switch'), false);
+  await page.click('#codex-back');
   await page.click('[data-agent="antigravity"]');
   assert.deepEqual(await copies(), [original, conversation]);
   assert.equal(await page.inputValue('#antigravity-recent-limit'), '20');
@@ -376,8 +378,8 @@ try {
   await page.click('#antigravity-manage-close');
   for (const width of [320, 390, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 768 });
-    assert.equal(await page.isVisible('#agent-switch'), width <= 700);
-    assert.equal(await page.isVisible('#codex-transcript'), width > 700);
+    assert.equal(await page.isVisible('#agent-switch'), false);
+    assert.equal(await page.isVisible('#codex-thread-rows'), width > 700);
     assert.equal(await page.isVisible('#antigravity-transcript'), true);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
   }
