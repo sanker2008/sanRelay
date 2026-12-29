@@ -71,6 +71,13 @@ const server = createServer({ requestTimeout: 30000 }, async (req, res) => {
     const [, id, path, query = ''] = match;
     if (req.method === 'GET' && assets.has(path)) {
       const [file, type] = assets.get(path);
+      if (path === 'manifest.webmanifest' && query) {
+        const name = new URLSearchParams(query).get('name')?.trim().slice(0, 64);
+        if (name) {
+          const manifest = { ...JSON.parse(file), name, short_name: name };
+          return res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' }).end(JSON.stringify(manifest));
+        }
+      }
       return res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' }).end(file);
     }
     const claim = path === 'claim' && req.method === 'POST';

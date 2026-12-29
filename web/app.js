@@ -146,6 +146,13 @@ function showApp() {
 
 function setComputerName(name) {
   computerName = name;
+  document.querySelector('meta[name="apple-mobile-web-app-title"]').content = name || 'sanRelay';
+  const manifest = document.querySelector('link[rel="manifest"]');
+  if (manifest) {
+    const url = new URL('./manifest.webmanifest', document.baseURI);
+    if (name) url.searchParams.set('name', name);
+    if (manifest.href !== url.href) manifest.href = url.href;
+  }
   $('connected-computer').textContent = name || 'sanRelay';
   $('connected-computer').title = name;
   $('settings-computer').textContent = name;
