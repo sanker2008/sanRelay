@@ -385,6 +385,34 @@ try {
   }
   await page.setViewportSize({ width: 320, height: 568 });
   const origin = new URL(page.url()).origin;
+  const reader = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  historyFailure = null;
+  await reader.goto(origin);
+  await reader.locator('#codex-threads .thread[data-thread-id="' + id + '"]').click();
+  await reader.locator('#codex-older').waitFor();
+  const pullDown = () => reader.locator('#codex-transcript').evaluate(node => {
+    node.scrollTop = 0;
+    const touch = y => new Touch({ identifier: 1, target: node, clientX: 100, clientY: y });
+    node.dispatchEvent(new TouchEvent('touchstart', { touches: [touch(100)] }));
+    node.dispatchEvent(new TouchEvent('touchend', { changedTouches: [touch(200)] }));
+  });
+  await reader.evaluate(() => { window.originalDocument = true; });
+  for (const cursor of ['page 2', 'page 1']) {
+    await Promise.all([reader.waitForResponse(r => new URL(r.url()).searchParams.get('cursor') === cursor), pullDown()]);
+    await reader.waitForFunction(() => !document.querySelector('#codex-older').disabled);
+  }
+  await reader.locator('#codex-older').waitFor({ state: 'hidden' });
+  await reader.setViewportSize({ width: 320, height: 340 });
+  await reader.locator('#codex-transcript').evaluate(node => { node.scrollTop = 0; });
+  await reader.getByRole('button', { name: '返回底部' }).click();
+  await reader.locator('#codex-jump-bottom').waitFor({ state: 'hidden' });
+  assert.ok(await reader.locator('#codex-transcript').evaluate(node =>
+    node.scrollHeight - node.clientHeight - node.scrollTop <= 1));
+
+  assert.equal(await reader.evaluate(() => window.originalDocument), true);
+  await Promise.all([reader.waitForNavigation(), pullDown()]);
+  assert.equal(await reader.evaluate(() => window.originalDocument), undefined);
+  await reader.close();
   await page.goto(origin + '/pair#' + '0'.repeat(48));
   await page.getByRole('button', { name: '重试' }).click();
   await page.getByText('123456').waitFor();

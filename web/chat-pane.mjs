@@ -714,16 +714,49 @@ export function mountChatPane(root, provider, api, navigate) {
   // Keep the last reply visible when the keyboard, composer or Markdown
   // changes height, without pulling readers away from earlier messages.
   const transcript = $('transcript');
+  const jumpBottom = $('jump-bottom');
+  const syncJumpBottom = () => {
+    jumpBottom.hidden = !state.selected || transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop < 24;
+  };
+  jumpBottom.addEventListener('click', () => {
+    followEnd = true;
+    transcript.scrollTop = transcript.scrollHeight;
+    syncJumpBottom();
+  });
   let followEnd = true;
   let previousScrollTop = 0;
+  let pull;
+  transcript.addEventListener('touchstart', event => {
+    pull = null;
+    if (event.touches.length !== 1 || transcript.scrollTop > 1 || !state.selected ||
+        state.chatLoading || $('older').disabled) return;
+    const { clientX, clientY } = event.touches[0];
+    pull = { x: clientX, y: clientY, selection: state.selection, cursor: state.cursor };
+  }, { passive: true });
+  transcript.addEventListener('touchcancel', () => { pull = null; });
+  transcript.addEventListener('touchend', event => {
+    const gesture = pull;
+    pull = null;
+    if (!gesture || event.touches.length || state.selection !== gesture.selection ||
+        state.chatLoading || $('older').disabled || transcript.scrollTop > 1) return;
+    const touch = event.changedTouches[0];
+    const distance = touch.clientY - gesture.y;
+    if (distance < 72 || distance <= Math.abs(touch.clientX - gesture.x) * 1.5) return;
+    if (gesture.cursor !== state.cursor) return;
+    if (state.cursor) void loadOlder();
+    else location.reload();
+  }, { passive: true });
+
   transcript.addEventListener('scroll', () => {
     const movingUp = transcript.scrollTop < previousScrollTop;
     previousScrollTop = transcript.scrollTop;
     if (movingUp && transcript.scrollTop <= 32) void loadOlder();
     followEnd = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 24;
+    syncJumpBottom();
   }, { passive: true });
   const resize = new ResizeObserver(() => {
     if (followEnd && state.selected) transcript.scrollTop = transcript.scrollHeight;
+    syncJumpBottom();
   });
   resize.observe(transcript);
   resize.observe($('messages'));
